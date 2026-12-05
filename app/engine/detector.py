@@ -40,7 +40,7 @@ def _extract_entities(source: str, log_obj: dict[str, Any]) -> dict[str, Any]:
     ind = extract_indicators(text)
 
     users: list[str] = []
-    for key in ("user", "username", "actor", "principal", "target_user", "recipient", "sender"):
+    for key in ("user", "username", "actor", "principal", "target_user", "recipient", "sender", "Account", "AccountName", "UserPrincipalName", "Caller"):
         val = log_obj.get(key)
         if isinstance(val, str) and val.strip():
             users.append(val.strip())
@@ -49,7 +49,7 @@ def _extract_entities(source: str, log_obj: dict[str, Any]) -> dict[str, Any]:
             users.append(e)
 
     hosts: list[str] = []
-    for key in ("host", "hostname", "device", "target_host", "runner", "workstation"):
+    for key in ("host", "hostname", "device", "target_host", "runner", "workstation", "Computer", "DeviceName", "CompromisedEntity"):
         val = log_obj.get(key)
         if isinstance(val, str) and val.strip():
             hosts.append(val.strip())
@@ -133,8 +133,11 @@ def _evaluate_detections(
             techniques.add(tech)
 
     # 2. Identity & Access Management Detections
-    if source in ("okta", "entra_id", "idp") or any(
-        k in raw_text for k in ("credential_stuffing", "impossible_travel", "mfa_fatigue", "inbox_rule", "oauth_consent")
+    if (
+        source in ("okta", "entra_id", "idp")
+        or "failed_attempts" in log_obj
+        or log_obj.get("impossible_travel")
+        or any(k in raw_text for k in ("credential_stuffing", "impossible_travel", "mfa_fatigue", "inbox_rule", "oauth_consent", "signinlogs"))
     ):
         category = "identity"
         if "failed_attempts" in log_obj and int(log_obj.get("failed_attempts", 0)) >= 20:
@@ -162,11 +165,45 @@ def _evaluate_detections(
             techniques.update(["T1098", "T1114.003"])
             title = f"Account Manipulation / Mail Persistence on {entities['users'][0] if entities['users'] else 'Account'}"
 
-    # 3. Endpoint / EDR Detections
-    if source in ("crowdstrike", "sysmon", "edr", "email_gateway") or any(
-        k in raw_text for k in ("winword.exe", "powershell", "-enc", "lsass", "vssadmin", "psexec", "macro")
+    # 3. Endpoint / EDR / Real Windows & Linux Event Detections
+    ev_code = str(log_obj.get("EventID", log_obj.get("EventCode", ""))).strip()
+    if (
+        source in ("crowdstrike", "sysmon", "edr", "email_gateway")
+        or "wineventlog" in source.lower()
+        or "linux" in source.lower()
+        or "endpoint" in source.lower()
+        or "sentinel" in source.lower()
+        or ev_code in ("4625", "4672", "4688", "4697", "4698", "4720", "4104")
+        or any(k in raw_text for k in ("winword.exe", "powershell", "-enc", "lsass", "vssadmin", "psexec", "macro", "failed password", "sudo:", "useradd", "certutil", "mshta"))
     ):
         category = "endpoint"
+        if ev_code == "4625" or "failed password" in raw_text or "invalid user" in raw_text:
+            risk_score += 32
+            reasons.append("Authentication failure event observed on endpoint (EventID 4625 / SSH failed logon).")
+            tactics.add("Credential Access")
+            techniques.add("T1110.004")
+            title = f"Endpoint Authentication Failure on {entities['hosts'][0] if entities['hosts'] else 'Host'}"
+
+        if ev_code in ("4697", "4698", "4720") or "useradd" in raw_text or "scheduled_task" in event_type:
+            risk_score += 46
+            reasons.append(f"Persistence or privilege artifact detected on endpoint (EventID {ev_code or 'Linux useradd/service'}).")
+            tactics.update(["Persistence", "Privilege Escalation"])
+            techniques.update(["T1098", "T1053.005"])
+            title = f"Endpoint Persistence / Account Creation on {entities['hosts'][0] if entities['hosts'] else 'Host'}"
+
+        if "sudo:" in raw_text or ev_code == "4672":
+            risk_score += 28
+            reasons.append("Elevated privilege / special logon privileges assigned on endpoint (sudo / EventID 4672).")
+            tactics.add("Privilege Escalation")
+            techniques.add("T1548.003")
+            title = f"Privileged Execution / Elevation on {entities['hosts'][0] if entities['hosts'] else 'Endpoint'}"
+
+        if "certutil" in raw_text or "mshta" in raw_text or "rundll32" in raw_text or ev_code == "4104":
+            risk_score += 38
+            reasons.append("Living-off-the-Land Binary (LOLBin) or PowerShell ScriptBlock activity detected on endpoint.")
+            tactics.add("Execution")
+            techniques.add("T1059.001")
+            title = f"Suspicious LOLBin / ScriptBlock Activity on {entities['hosts'][0] if entities['hosts'] else 'Endpoint'}"
         if "phishing" in event_type or "macro" in raw_text or "attachment" in raw_text:
             risk_score += 35
             reasons.append("Spearphishing attachment / macro-enabled document execution detected.")

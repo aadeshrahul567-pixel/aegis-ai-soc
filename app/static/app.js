@@ -319,6 +319,15 @@ document.getElementById("btn-pull-splunk-top").addEventListener("click", async (
   await loadOverview();
 });
 
+document.getElementById("btn-pull-sentinel-top").addEventListener("click", async () => {
+  const res = await api("/api/sentinel/pull", {
+    method: "POST",
+    body: JSON.stringify({ limit: 10, tenant_id: appState.tenant || "acme-corp" }),
+  });
+  toast(`Pulled ${res.events_ingested} Microsoft Sentinel events (${res.mode})`);
+  await loadOverview();
+});
+
 document.getElementById("btn-run-all-scenarios").addEventListener("click", async () => {
   const scns = await api("/api/scenarios");
   for (const s of scns) {
@@ -813,7 +822,12 @@ async function loadAssetsPage() {
 
 // --- 10. INTEGRATIONS ---
 async function loadIntegrationsPage() {
-  const [ints, sp] = await Promise.all([api("/api/integrations/status"), api("/api/splunk/config")]);
+  const [ints, sp, ms, agents] = await Promise.all([
+    api("/api/integrations/status"),
+    api("/api/splunk/config"),
+    api("/api/sentinel/config"),
+    api("/api/collectors/agents"),
+  ]);
   document.getElementById("integrations-grid").innerHTML = ints
     .map(
       (i) => `<div class="card">
@@ -825,10 +839,40 @@ async function loadIntegrationsPage() {
       </div>`
     )
     .join("");
+
+  const origin = window.location.origin;
+  document.getElementById("int-endpoint-url").textContent = `${origin}/api/collectors/endpoint`;
+  document.getElementById("int-splunk-webhook").textContent = `${origin}/api/collectors/splunk`;
+  document.getElementById("int-sentinel-webhook").textContent = `${origin}/api/collectors/sentinel`;
+  document.getElementById("int-win-cmd").textContent = `.\\windows_endpoint_collector.ps1 -EndpointUrl "${origin}" -TenantId "${appState.tenant || "acme-corp"}"`;
+  document.getElementById("int-lin-cmd").textContent = `python3 linux_endpoint_collector.py --url "${origin}" --tenant "${appState.tenant || "acme-corp"}"`;
+
+  document.getElementById("int-agents-body").innerHTML = agents.length
+    ? agents
+        .map(
+          (a) => `<tr>
+            <td class="mono">${esc(a.agent_id)}</td>
+            <td class="mono"><strong>${esc(a.hostname)}</strong></td>
+            <td>${esc(a.os_type)}</td>
+            <td class="mono">${esc(a.ip_address)}</td>
+            <td class="mono">${a.events_received}</td>
+            <td>${stPill(a.status)}</td>
+            <td class="mono muted">${fmtTime(a.last_seen)}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="7" class="muted">No endpoint agents have reported yet. Download and run the Windows or Linux collector above to stream real host logs.</td></tr>`;
+
   document.getElementById("int-sp-mode").value = sp.mode;
   document.getElementById("int-sp-url").value = sp.base_url;
   document.getElementById("int-sp-index").value = sp.default_index;
   document.getElementById("int-sp-spl").value = sp.spl_query;
+
+  document.getElementById("int-ms-mode").value = ms.mode;
+  document.getElementById("int-ms-tenant").value = ms.azure_tenant_id || "";
+  document.getElementById("int-ms-client").value = ms.client_id || "";
+  document.getElementById("int-ms-workspace").value = ms.workspace_id || "";
+  document.getElementById("int-ms-kql").value = ms.kql_query || "SecurityAlert | union SecurityEvent | take 20";
   applyRolePermissions();
 }
 
@@ -852,6 +896,29 @@ document.getElementById("btn-int-save-splunk").addEventListener("click", async (
 document.getElementById("btn-int-pull-splunk").addEventListener("click", async () => {
   const r = await api("/api/splunk/pull", { method: "POST", body: JSON.stringify({ limit: 10, tenant_id: appState.tenant || "acme-corp" }) });
   toast(`Splunk sync ingested ${r.events_ingested} alerts (${r.mode})`);
+  loadIntegrationsPage();
+});
+
+document.getElementById("btn-int-save-sentinel").addEventListener("click", async () => {
+  await api("/api/sentinel/config", {
+    method: "PUT",
+    body: JSON.stringify({
+      mode: document.getElementById("int-ms-mode").value,
+      azure_tenant_id: document.getElementById("int-ms-tenant").value,
+      client_id: document.getElementById("int-ms-client").value,
+      workspace_id: document.getElementById("int-ms-workspace").value,
+      kql_query: document.getElementById("int-ms-kql").value,
+      client_secret: document.getElementById("int-ms-secret").value || null,
+    }),
+  });
+  document.getElementById("int-ms-secret").value = "";
+  toast("Microsoft Sentinel integration saved.");
+  loadIntegrationsPage();
+});
+
+document.getElementById("btn-int-pull-sentinel").addEventListener("click", async () => {
+  const r = await api("/api/sentinel/pull", { method: "POST", body: JSON.stringify({ limit: 10, tenant_id: appState.tenant || "acme-corp" }) });
+  toast(`Microsoft Sentinel sync ingested ${r.events_ingested} events (${r.mode})`);
   loadIntegrationsPage();
 });
 

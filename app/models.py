@@ -103,6 +103,30 @@ class SplunkPullRequest(BaseModel):
     tenant_id: str = "acme-corp"
 
 
+class SentinelConfigUpdate(BaseModel):
+    mode: SplunkMode = "simulated"
+    azure_tenant_id: str = ""
+    client_id: str = ""
+    workspace_id: str = ""
+    kql_query: str = "SecurityAlert | union SecurityEvent | take 20"
+    client_secret: Optional[str] = None
+
+
+class SentinelPullRequest(BaseModel):
+    kql_query: Optional[str] = None
+    limit: int = Field(default=10, ge=1, le=50)
+    tenant_id: str = "acme-corp"
+
+
+class EndpointTelemetryBatch(BaseModel):
+    hostname: str
+    os_type: Literal["Windows", "Linux", "macOS"] = "Windows"
+    ip_address: str = "127.0.0.1"
+    agent_version: str = "1.0.0"
+    tenant_id: str = "acme-corp"
+    events: list[dict[str, Any] | str] = Field(default_factory=list)
+
+
 class ScenarioRunRequest(BaseModel):
     scenario_id: str
     stage_index: Optional[int] = Field(

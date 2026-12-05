@@ -8,6 +8,7 @@ from app import main
 from app.models import (
     AIChatRequest,
     AIInvestigateRequest,
+    EndpointTelemetryBatch,
     IOCCreateRequest,
     IOCEnrichRequest,
     LLMConfigUpdate,
@@ -15,6 +16,7 @@ from app.models import (
     PlaybookApproveRequest,
     PlaybookRunRequest,
     ScenarioRunRequest,
+    SentinelConfigUpdate,
     SplunkConfigUpdate,
     SplunkPullRequest,
 )
@@ -238,7 +240,8 @@ def test_enterprise_modules_rules_assets_integrations_and_reports(soc_env):
     assert toggled["enabled"] is False
 
     integrations = soc_env.get_integrations_status()
-    assert len(integrations) == 8
+    assert len(integrations) == 9
+    assert any(i["id"] == "microsoft-sentinel" for i in integrations)
     assert all("token" not in str(i).lower() or "token" in i["details"].lower() for i in integrations)
 
     assets = soc_env.list_assets()
@@ -252,3 +255,51 @@ def test_enterprise_modules_rules_assets_integrations_and_reports(soc_env):
 
     csv_resp = soc_env.export_reports_csv()
     assert "alert_id,timestamp,severity" in csv_resp.body.decode("utf-8")
+
+
+def test_real_endpoint_collectors_splunk_webhook_and_microsoft_sentinel(soc_env):
+    # 1. Endpoint device real telemetry ingestion (Windows + Linux)
+    ep_res = soc_env.receive_endpoint_telemetry(
+        EndpointTelemetryBatch(
+            hostname="WIN-CORP-42",
+            os_type="Windows",
+            ip_address="10.20.1.42",
+            tenant_id="acme-corp",
+            events=[
+                {"source": "WinEventLog:Security", "EventID": 4625, "user": "j.doe@acme-corp.io", "src_ip": "185.220.101.47"},
+                {"source": "WinEventLog:Security", "EventID": 4688, "user": "j.doe@acme-corp.io", "process": "powershell.exe -EncodedCommand ZQBjAGgAbwA="},
+                {"source": "WinEventLog:Security", "EventID": 4698, "user": "j.doe@acme-corp.io", "TaskName": "Updater"},
+            ],
+        )
+    )
+    assert ep_res["alerts_created"] == 3
+    assert len(ep_res["incident_ids"]) >= 1
+
+    agents = soc_env.list_endpoint_agents()
+    assert any(a["hostname"] == "WIN-CORP-42" and a["events_received"] == 3 for a in agents)
+
+    win_script = soc_env.get_collector_script("windows")
+    assert "Get-WinEvent" in win_script.body.decode("utf-8")
+    lin_script = soc_env.get_collector_script("linux")
+    assert "/api/collectors/endpoint" in lin_script.body.decode("utf-8")
+
+    # 2. Splunk Webhook receiver
+    sp_wh = soc_env.receive_splunk_webhook(
+        payload={"search_name": "BruteForce_Rule", "result": {"user": "admin@acme-corp.io", "src_ip": "185.220.101.47", "failed_attempts": 35}},
+        tenant_id="acme-corp",
+    )
+    assert sp_wh["severity"] in ("high", "critical")
+
+    # 3. Microsoft Sentinel config, pull & Logic App webhook
+    ms_cfg = soc_env.put_sentinel_settings(
+        SentinelConfigUpdate(mode="simulated", azure_tenant_id="t1", client_id="c1", workspace_id="w1", kql_query="SecurityAlert | take 5")
+    )
+    assert ms_cfg["workspace_id"] == "w1"
+    ms_pull = soc_env.pull_sentinel_alerts(soc_env.SentinelPullRequest(limit=5, tenant_id="acme-corp"))
+    assert ms_pull["events_ingested"] == 5
+
+    ms_wh = soc_env.receive_sentinel_webhook(
+        payload={"object": {"properties": {"title": "Sentinel Defender LSASS Alert", "severity": "High", "description": "procdump targeting lsass.exe"}}},
+        tenant_id="acme-corp",
+    )
+    assert ms_wh["severity"] in ("high", "critical")

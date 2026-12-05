@@ -5,17 +5,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.db import get_conn, init_db, json_loads, record_audit, utc_now
-from app.engine import ai_engine, detector, scenarios, soar, splunk_connector, threat_intel
+from app.engine import ai_engine, detector, scenarios, sentinel_connector, soar, splunk_connector, threat_intel
 from app.models import (
     AIChatRequest,
     AIInvestigateRequest,
     AlertStatusUpdate,
     DetectionRuleToggleRequest,
+    EndpointTelemetryBatch,
     IOCCreateRequest,
     IOCEnrichRequest,
     IncidentStatusUpdate,
@@ -25,6 +26,8 @@ from app.models import (
     PlaybookRunRequest,
     PlaybookToggleRequest,
     ScenarioRunRequest,
+    SentinelConfigUpdate,
+    SentinelPullRequest,
     SplunkConfigUpdate,
     SplunkPullRequest,
 )
@@ -678,10 +681,12 @@ def list_assets() -> list[dict[str, Any]]:
 def get_integrations_status() -> list[dict[str, Any]]:
     with get_conn() as conn:
         sp = splunk_connector.get_splunk_config(conn)
+        ms = sentinel_connector.get_sentinel_config(conn)
         llm = ai_engine.get_llm_config(conn)
         ioc_cnt = conn.execute("SELECT COUNT(*) AS c FROM iocs").fetchone()["c"]
         rule_cnt = conn.execute("SELECT COUNT(*) AS c FROM detection_rules WHERE enabled = 1").fetchone()["c"]
-        win_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%win%' OR LOWER(source) LIKE '%crowdstrike%' OR LOWER(source) LIKE '%sysmon%'").fetchone()["c"]
+        agent_cnt = conn.execute("SELECT COUNT(*) AS c FROM endpoint_agents").fetchone()["c"]
+        win_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%win%' OR LOWER(source) LIKE '%crowdstrike%' OR LOWER(source) LIKE '%sysmon%' OR LOWER(source) LIKE '%endpoint%'").fetchone()["c"]
         lin_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%linux%' OR LOWER(source) LIKE '%zeek%' OR LOWER(source) LIKE '%cicd%'").fetchone()["c"]
         now = utc_now()
         return [
@@ -691,34 +696,43 @@ def get_integrations_status() -> list[dict[str, Any]]:
                 "category": "SIEM",
                 "status": "connected" if (sp["mode"] == "live" and sp["has_token"]) else "simulated_lab",
                 "configured": bool(sp["base_url"]),
-                "details": f"Endpoint: {sp['base_url']} · Index: {sp['default_index']}",
+                "details": f"Endpoint: {sp['base_url']} · Index: {sp['default_index']} · Webhook: /api/collectors/splunk",
                 "last_sync": sp.get("updated_at") or now,
             },
             {
                 "id": "splunk-cloud",
                 "name": "Splunk Cloud",
                 "category": "SIEM",
-                "status": "standby",
+                "status": "connected" if (sp["mode"] == "live" and sp["has_token"]) else "standby",
                 "configured": sp["mode"] == "live",
-                "details": "REST API /services/search/jobs & HEC ready",
+                "details": "REST API /services/search/jobs & HEC /api/collectors/splunk ready",
                 "last_sync": now,
             },
             {
+                "id": "microsoft-sentinel",
+                "name": "Microsoft Sentinel (Azure Log Analytics)",
+                "category": "SIEM",
+                "status": "connected" if (ms["mode"] == "live" and ms["has_secret"]) else "simulated_lab",
+                "configured": bool(ms["workspace_id"] and ms["has_secret"]),
+                "details": f"Workspace: {ms['workspace_id'] or 'Not set (Lab mode)'} · Webhook: /api/collectors/sentinel",
+                "last_sync": ms.get("updated_at") or now,
+            },
+            {
                 "id": "windows-endpoints",
-                "name": "Windows Endpoints (EventLog / Sysmon)",
-                "category": "Telemetry",
+                "name": "Windows Endpoints (EventLog / Sysmon / Agent)",
+                "category": "Endpoint Collector",
                 "status": "active",
                 "configured": True,
-                "details": f"{win_cnt} Windows/EDR events ingested via Splunk",
+                "details": f"{agent_cnt} live agent(s) · {win_cnt} Windows/endpoint events · POST /api/collectors/endpoint",
                 "last_sync": now,
             },
             {
                 "id": "linux-endpoints",
-                "name": "Linux Endpoints (Auth / Auditd)",
-                "category": "Telemetry",
+                "name": "Linux Endpoints (Auth / Auditd / Agent)",
+                "category": "Endpoint Collector",
                 "status": "active",
                 "configured": True,
-                "details": f"{lin_cnt} Linux/Network events ingested via Splunk",
+                "details": f"{lin_cnt} Linux/network events · Python collector ready",
                 "last_sync": now,
             },
             {
@@ -933,6 +947,152 @@ def pull_splunk_alerts(req: SplunkPullRequest) -> dict[str, Any]:
             limit=req.limit,
             tenant_id=req.tenant_id,
         )
+
+
+@app.post("/api/collectors/splunk")
+def receive_splunk_webhook(
+    payload: dict[str, Any] = Body(...),
+    tenant_id: Annotated[str, Query()] = "acme-corp",
+) -> dict[str, Any]:
+    """Receive real-time Splunk Alert Action webhooks or HEC event JSON."""
+    raw_ev = payload.get("result") or payload.get("event") or payload
+    src = f"splunk:{payload.get('sourcetype', payload.get('search_name', 'webhook'))}"
+    with get_conn() as conn:
+        res = detector.analyze_and_ingest(
+            conn=conn,
+            source=src,
+            raw_log=raw_ev,
+            scenario_id="SPLUNK-WEBHOOK",
+            auto_correlate=True,
+            auto_soar=False,
+            tenant_id=tenant_id,
+        )
+        record_audit(conn, "SplunkWebhook", "SPLUNK_WEBHOOK_INGESTED", res["alert_id"], f"source={src}")
+        return res
+
+
+@app.get("/api/sentinel/config")
+def get_sentinel_settings() -> dict[str, Any]:
+    with get_conn() as conn:
+        return sentinel_connector.get_sentinel_config(conn)
+
+
+@app.put("/api/sentinel/config")
+def put_sentinel_settings(req: SentinelConfigUpdate) -> dict[str, Any]:
+    with get_conn() as conn:
+        return sentinel_connector.update_sentinel_config(
+            conn=conn,
+            mode=req.mode,
+            azure_tenant_id=req.azure_tenant_id,
+            client_id=req.client_id,
+            workspace_id=req.workspace_id,
+            kql_query=req.kql_query,
+            client_secret=req.client_secret,
+        )
+
+
+@app.post("/api/sentinel/pull")
+def pull_sentinel_alerts(req: SentinelPullRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        return sentinel_connector.pull_and_ingest_sentinel(
+            conn=conn,
+            kql_query=req.kql_query,
+            limit=req.limit,
+            tenant_id=req.tenant_id,
+        )
+
+
+@app.post("/api/collectors/sentinel")
+def receive_sentinel_webhook(
+    payload: dict[str, Any] = Body(...),
+    tenant_id: Annotated[str, Query()] = "acme-corp",
+) -> dict[str, Any]:
+    """Receive real-time Microsoft Sentinel Automation Rule / Logic App webhooks."""
+    with get_conn() as conn:
+        return sentinel_connector.ingest_sentinel_webhook(conn, payload, tenant_id=tenant_id)
+
+
+@app.post("/api/collectors/endpoint")
+def receive_endpoint_telemetry(batch: EndpointTelemetryBatch) -> dict[str, Any]:
+    """Ingest real-world logs streamed directly from Windows/Linux/macOS endpoint collectors."""
+    now = utc_now()
+    agent_id = f"AGT-{batch.os_type.upper()}-{batch.hostname.upper()}"
+    with get_conn() as conn:
+        existing = conn.execute("SELECT events_received FROM endpoint_agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        prev_cnt = existing["events_received"] if existing else 0
+        new_cnt = prev_cnt + len(batch.events)
+        conn.execute(
+            """
+            INSERT INTO endpoint_agents (agent_id, hostname, os_type, ip_address, agent_version, tenant_id, events_received, status, last_seen)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'online', ?)
+            ON CONFLICT(agent_id) DO UPDATE SET
+                ip_address = excluded.ip_address,
+                agent_version = excluded.agent_version,
+                tenant_id = excluded.tenant_id,
+                events_received = ?,
+                status = 'online',
+                last_seen = excluded.last_seen
+            """,
+            (agent_id, batch.hostname, batch.os_type, batch.ip_address, batch.agent_version, batch.tenant_id, new_cnt, now, new_cnt),
+        )
+
+        ingested = []
+        incident_ids = set()
+        for ev in batch.events:
+            ev_obj = dict(ev) if isinstance(ev, dict) else {"message": str(ev)}
+            ev_obj.setdefault("host", batch.hostname)
+            ev_src = str(ev_obj.get("source") or f"endpoint:{batch.os_type.lower()}")
+            if ev_obj.get("event_type") == "agent_heartbeat":
+                continue
+            res = detector.analyze_and_ingest(
+                conn=conn,
+                source=ev_src,
+                raw_log=ev_obj,
+                scenario_id=f"ENDPOINT-{batch.hostname}",
+                auto_correlate=True,
+                auto_soar=False,
+                tenant_id=batch.tenant_id,
+            )
+            ingested.append(res)
+            if res.get("incident_id"):
+                incident_ids.add(res["incident_id"])
+
+        record_audit(
+            conn,
+            agent_id,
+            "ENDPOINT_BATCH_INGESTED",
+            batch.hostname,
+            f"os={batch.os_type}, events={len(batch.events)}, alerts={len(ingested)}",
+        )
+        return {
+            "agent_id": agent_id,
+            "hostname": batch.hostname,
+            "events_received": len(batch.events),
+            "alerts_created": len(ingested),
+            "incident_ids": sorted(incident_ids),
+            "results": ingested,
+        }
+
+
+@app.get("/api/collectors/agents")
+def list_endpoint_agents() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM endpoint_agents ORDER BY last_seen DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+@app.get("/api/collectors/scripts/{kind}")
+def get_collector_script(kind: str) -> PlainTextResponse:
+    collectors_dir = Path(__file__).resolve().parent.parent / "collectors"
+    if kind == "windows":
+        p = collectors_dir / "windows_endpoint_collector.ps1"
+    elif kind == "linux":
+        p = collectors_dir / "linux_endpoint_collector.py"
+    else:
+        raise HTTPException(status_code=404, detail="Unknown collector script kind (use windows or linux)")
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Collector script file missing")
+    return PlainTextResponse(p.read_text(encoding="utf-8"), media_type="text/plain")
 
 
 @app.post("/api/system/reset-demo")

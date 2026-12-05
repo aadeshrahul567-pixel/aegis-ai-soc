@@ -143,6 +143,7 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm role-write" id="btn-pull-splunk-top" type="button">Pull 10 Splunk Alerts</button>
+              <button class="btn btn-primary btn-sm role-write" id="btn-pull-sentinel-top" type="button">Pull Microsoft Sentinel</button>
               <button class="btn btn-sm role-write" id="btn-run-all-scenarios" type="button">Simulate Attack Scenarios</button>
               <button class="btn btn-sm role-write" id="btn-reset-demo" type="button">Reset Lab Data</button>
             </div>
@@ -465,23 +466,76 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">Integrations</h1>
-              <div class="page-sub">SIEM, endpoint telemetry, threat feeds &amp; AI connectors (secrets masked)</div>
+              <div class="page-sub">Live Endpoint Collectors, Splunk SIEM, Microsoft Sentinel &amp; AI connectors (secrets masked)</div>
             </div>
           </div>
           <div class="grid-even" id="integrations-grid" style="margin-bottom:14px;"></div>
-          <div class="card">
-            <div class="card-head"><h2 class="card-title">Splunk REST API Configuration</h2></div>
-            <div class="form-grid">
-              <div><label>Mode</label><select id="int-sp-mode"><option value="simulated">Simulated Splunk Lab</option><option value="live">Live Splunk REST API (:8089)</option></select></div>
-              <div><label>Splunk URL</label><input id="int-sp-url" /></div>
-              <div><label>Default Index</label><input id="int-sp-index" /></div>
-              <div><label>Bearer Token (masked)</label><input id="int-sp-token" type="password" placeholder="Leave blank to keep existing" /></div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-head">
+              <h2 class="card-title">1. Endpoint Device Collectors (Windows &amp; Linux Real Log Streaming)</h2>
+              <div style="display:flex;gap:6px;">
+                <a class="btn btn-sm" href="/api/collectors/scripts/windows" download="windows_endpoint_collector.ps1">Download Windows (.ps1)</a>
+                <a class="btn btn-sm" href="/api/collectors/scripts/linux" download="linux_endpoint_collector.py">Download Linux (.py)</a>
+              </div>
             </div>
-            <label>Default SPL Query</label>
-            <input id="int-sp-spl" style="margin-bottom:10px;" />
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm role-write" id="btn-int-save-splunk">Save Splunk Configuration</button>
-              <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-splunk">Test Sync &amp; Pull 10 Alerts</button>
+            <div class="muted" style="margin-bottom:8px;">
+              Run on any Windows or Linux endpoint to collect real Security Event Logs (4625/4624/4688/4698/4104), SSH/sudo auth logs, and suspicious processes and stream them to <code class="mono" id="int-endpoint-url"></code>.
+            </div>
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div>
+                <label>Windows PowerShell Collector Command</label>
+                <pre class="code-block" id="int-win-cmd"></pre>
+              </div>
+              <div>
+                <label>Linux Python Collector Command</label>
+                <pre class="code-block" id="int-lin-cmd"></pre>
+              </div>
+            </div>
+            <div class="card-title" style="margin:6px 0;">Enrolled Endpoint Agents</div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Agent ID</th><th>Hostname</th><th>OS</th><th>IP Address</th><th>Events Shipped</th><th>Status</th><th>Last Seen</th></tr></thead>
+                <tbody id="int-agents-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-bottom:0;">
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">2. Splunk Enterprise / Cloud Connector</h2></div>
+              <div class="muted" style="margin-bottom:8px;">Webhook / HEC Push URL: <code class="mono" id="int-splunk-webhook"></code></div>
+              <div class="form-grid">
+                <div><label>Mode</label><select id="int-sp-mode"><option value="simulated">Simulated Splunk Lab</option><option value="live">Live Splunk REST API (:8089)</option></select></div>
+                <div><label>Splunk URL</label><input id="int-sp-url" /></div>
+                <div><label>Default Index</label><input id="int-sp-index" /></div>
+                <div><label>Bearer Token (masked)</label><input id="int-sp-token" type="password" placeholder="Leave blank to keep existing" /></div>
+              </div>
+              <label>Default SPL Query</label>
+              <input id="int-sp-spl" style="margin-bottom:10px;" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm role-write" id="btn-int-save-splunk">Save Splunk Config</button>
+                <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-splunk">Sync &amp; Pull 10 Splunk Alerts</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">3. Microsoft Sentinel (Azure Log Analytics KQL)</h2></div>
+              <div class="muted" style="margin-bottom:8px;">Logic App / Automation Rule Webhook URL: <code class="mono" id="int-sentinel-webhook"></code></div>
+              <div class="form-grid">
+                <div><label>Mode</label><select id="int-ms-mode"><option value="simulated">Simulated Sentinel Lab</option><option value="live">Live Azure Log Analytics API</option></select></div>
+                <div><label>Azure Tenant ID</label><input id="int-ms-tenant" placeholder="xxxxxxxx-xxxx-..." /></div>
+                <div><label>App Client ID</label><input id="int-ms-client" placeholder="xxxxxxxx-xxxx-..." /></div>
+                <div><label>Workspace ID</label><input id="int-ms-workspace" placeholder="Log Analytics Workspace GUID" /></div>
+              </div>
+              <div class="form-grid">
+                <div><label>Client Secret (masked)</label><input id="int-ms-secret" type="password" placeholder="Leave blank to keep existing" /></div>
+                <div><label>KQL Query</label><input id="int-ms-kql" /></div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm role-write" id="btn-int-save-sentinel">Save Sentinel Config</button>
+                <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-sentinel">Sync &amp; Pull Sentinel Events</button>
+              </div>
             </div>
           </div>
         </section>

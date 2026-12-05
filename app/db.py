@@ -191,6 +191,29 @@ def init_db() -> None:
                 api_token TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sentinel_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL DEFAULT 'simulated',
+                azure_tenant_id TEXT NOT NULL DEFAULT '',
+                client_id TEXT NOT NULL DEFAULT '',
+                workspace_id TEXT NOT NULL DEFAULT '',
+                kql_query TEXT NOT NULL,
+                client_secret TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS endpoint_agents (
+                agent_id TEXT PRIMARY KEY,
+                hostname TEXT NOT NULL,
+                os_type TEXT NOT NULL,
+                ip_address TEXT NOT NULL,
+                agent_version TEXT NOT NULL,
+                tenant_id TEXT NOT NULL DEFAULT 'acme-corp',
+                events_received INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'online',
+                last_seen TEXT NOT NULL
+            );
             """
         )
 
@@ -236,6 +259,16 @@ def init_db() -> None:
                     '',
                     ?
                 )
+                """,
+                (utc_now(),),
+            )
+
+        msrow = conn.execute("SELECT id FROM sentinel_config WHERE id = 1").fetchone()
+        if not msrow:
+            conn.execute(
+                """
+                INSERT INTO sentinel_config (id, mode, azure_tenant_id, client_id, workspace_id, kql_query, client_secret, updated_at)
+                VALUES (1, 'simulated', '', '', '', 'SecurityAlert | union SecurityEvent | take 20', '', ?)
                 """,
                 (utc_now(),),
             )
