@@ -448,7 +448,7 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">Assets &amp; Endpoints</h1>
-              <div class="page-sub">Manage live Windows/Linux endpoint agents, inspect host logs, and enforce isolation</div>
+              <div class="page-sub">Manage live Windows, Linux &amp; Mobile endpoint agents, inspect host logs, and enforce isolation</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-sm role-write" id="btn-purge-assets-sim" type="button">Purge Simulated Endpoints</button>
@@ -457,7 +457,7 @@
           </div>
           <div class="card" style="margin-bottom:14px;">
             <div class="card-head">
-              <h2 class="card-title">Connected Windows &amp; Linux Endpoint Devices</h2>
+              <h2 class="card-title">Connected Windows, Linux &amp; Mobile Endpoint Devices</h2>
               <button class="btn btn-sm" onclick="loadAssetsPage()">Refresh Devices</button>
             </div>
             <div class="table-wrap">
@@ -490,23 +490,34 @@
 
           <div class="card" style="margin-bottom:14px;">
             <div class="card-head">
-              <h2 class="card-title">1. Endpoint Device Collectors (Windows &amp; Linux Real Log Streaming)</h2>
-              <div style="display:flex;gap:6px;">
+              <h2 class="card-title">1. Endpoint Device Collectors (Windows, Linux &amp; Mobile Phone)</h2>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <a class="btn btn-sm" href="/api/collectors/scripts/windows" download="windows_endpoint_collector.ps1">Download Windows (.ps1)</a>
                 <a class="btn btn-sm" href="/api/collectors/scripts/linux" download="linux_endpoint_collector.py">Download Linux (.py)</a>
+                <a class="btn btn-sm" href="/api/collectors/scripts/mobile" download="mobile_endpoint_collector.py">Download Android Termux (.py)</a>
               </div>
             </div>
             <div class="muted" style="margin-bottom:8px;">
-              Run on any Windows or Linux endpoint to collect real Security Event Logs (4625/4624/4688/4698/4104), SSH/sudo auth logs, and suspicious processes and stream them to <code class="mono" id="int-endpoint-url"></code>.
+              Stream real Security Event Logs, SSH/sudo logs, or Mobile Phone (Android &amp; iOS) telemetry directly to <code class="mono" id="int-endpoint-url"></code>.
             </div>
-            <div class="grid-2" style="margin-bottom:10px;">
+            <div class="grid-3" style="margin-bottom:10px;">
               <div>
-                <label>Windows PowerShell Collector Command</label>
+                <label>Windows PowerShell Collector</label>
                 <pre class="code-block" id="int-win-cmd"></pre>
               </div>
               <div>
-                <label>Linux Python Collector Command</label>
+                <label>Linux Python Collector</label>
                 <pre class="code-block" id="int-lin-cmd"></pre>
+              </div>
+              <div>
+                <label>Phone Web Agent (Android &amp; iPhone — No App Needed)</label>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                  <a class="btn btn-primary btn-sm" id="btn-open-mobile-url" href="/mobile" target="_blank" rel="noopener">Open Mobile Agent</a>
+                  <button class="btn btn-sm" id="btn-copy-mobile-url" type="button">Copy Phone Link</button>
+                </div>
+                <div class="mono muted" id="int-mobile-url" style="font-size:11px;word-break:break-all;margin-bottom:6px;"></div>
+                <label>Android Termux Collector (Optional)</label>
+                <pre class="code-block" id="int-mob-cmd"></pre>
               </div>
             </div>
             <div class="card-title" style="margin:6px 0;">Enrolled Endpoint Agents</div>
@@ -530,10 +541,12 @@
               </div>
               <label>Default SPL Query</label>
               <input id="int-sp-spl" style="margin-bottom:10px;" />
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <button class="btn btn-sm role-write" id="btn-int-save-splunk">Save Splunk Config</button>
+                <button class="btn btn-sm" id="btn-int-test-splunk" type="button">Test Connection</button>
                 <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-splunk">Sync &amp; Pull 10 Splunk Alerts</button>
               </div>
+              <div class="muted" id="int-sp-test-status" style="margin-top:8px;font-size:12px;"></div>
             </div>
 
             <div class="card">
@@ -549,10 +562,41 @@
                 <div><label>Client Secret (masked)</label><input id="int-ms-secret" type="password" placeholder="Leave blank to keep existing" /></div>
                 <div><label>KQL Query</label><input id="int-ms-kql" /></div>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <button class="btn btn-sm role-write" id="btn-int-save-sentinel">Save Sentinel Config</button>
+                <button class="btn btn-sm" id="btn-int-test-sentinel" type="button">Test Connection</button>
                 <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-sentinel">Sync &amp; Pull Sentinel Events</button>
               </div>
+              <div class="muted" id="int-ms-test-status" style="margin-top:8px;font-size:12px;"></div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px;margin-bottom:0;">
+            <div class="card-head">
+              <h2 class="card-title">4. AI Investigation LLM Connectors (OpenAI / Gemini Cloud API &amp; Ollama Local LLM)</h2>
+              <span class="muted" id="int-llm-active-label"></span>
+            </div>
+            <div class="form-grid">
+              <div>
+                <label>AI Provider</label>
+                <select id="int-llm-provider">
+                  <option value="local_fallback">Built-in Deterministic Analyst (Offline)</option>
+                  <option value="openai">OpenAI Cloud API</option>
+                  <option value="gemini">Google Gemini Cloud API</option>
+                  <option value="ollama">Ollama Local LLM</option>
+                </select>
+              </div>
+              <div><label>Model</label><input id="int-llm-model" placeholder="gpt-4o-mini / gemini-2.5-flash / llama3.1:8b" /></div>
+              <div><label>Endpoint URL</label><input id="int-llm-endpoint" placeholder="https://api.openai.com/v1/chat/completions or tunnel URL" /></div>
+              <div><label>API Key (Cloud APIs only; leave blank for Ollama)</label><input id="int-llm-key" type="password" placeholder="Paste API key or leave blank to keep existing" /></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-primary btn-sm role-write" id="btn-int-save-llm" type="button">Save LLM Config</button>
+              <button class="btn btn-sm" id="btn-int-test-llm" type="button">Test LLM Connection</button>
+              <span class="muted" id="int-llm-test-status" style="font-size:12px;"></span>
+            </div>
+            <div class="muted" style="margin-top:6px;font-size:11px;">
+              Tip for local Ollama with cloud hosting: run <code class="mono">cloudflared tunnel --url http://localhost:11434</code> (or <code class="mono">ngrok http 11434</code>) and paste the HTTPS URL into Endpoint URL.
             </div>
           </div>
         </section>
@@ -589,8 +633,11 @@
                 <div><label>Endpoint URL</label><input id="set-llm-endpoint" /></div>
                 <div><label>API Key (never displayed)</label><input id="set-llm-key" type="password" placeholder="••••••••" /></div>
               </div>
-              <button class="btn btn-primary btn-sm role-write" id="btn-save-llm">Save AI Provider</button>
-              <span class="muted" id="set-llm-status" style="margin-left:10px;"></span>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm role-write" id="btn-save-llm">Save AI Provider</button>
+                <button class="btn btn-sm" id="btn-test-llm" type="button">Test AI Connection</button>
+                <span class="muted" id="set-llm-status"></span>
+              </div>
             </div>
             <div class="card">
               <div class="card-head"><h2 class="card-title">Custom Event Ingestion</h2></div>

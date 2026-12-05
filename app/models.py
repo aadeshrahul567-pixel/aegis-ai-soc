@@ -120,7 +120,7 @@ class SentinelPullRequest(BaseModel):
 
 class EndpointTelemetryBatch(BaseModel):
     hostname: str
-    os_type: Literal["Windows", "Linux", "macOS"] = "Windows"
+    os_type: Literal["Windows", "Linux", "macOS", "Android", "iOS"] = "Windows"
     ip_address: str = "127.0.0.1"
     agent_version: str = "1.0.0"
     tenant_id: str = "acme-corp"

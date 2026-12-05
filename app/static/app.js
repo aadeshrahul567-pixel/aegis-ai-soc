@@ -909,13 +909,31 @@ document.getElementById("btn-purge-assets-sim").addEventListener("click", () => 
   });
 });
 
+const LLM_DEFAULTS = {
+  local_fallback: { model: "aegis-analyst-deterministic-v1", endpoint: "" },
+  openai: { model: "gpt-4o-mini", endpoint: "https://api.openai.com/v1/chat/completions" },
+  gemini: { model: "gemini-2.5-flash", endpoint: "https://generativelanguage.googleapis.com/v1beta" },
+  ollama: { model: "llama3.1:8b", endpoint: "http://localhost:11434/api/chat" },
+};
+
+function bindLlmProviderDefaults(selectId, modelId, endpointId) {
+  document.getElementById(selectId).addEventListener("change", () => {
+    const def = LLM_DEFAULTS[document.getElementById(selectId).value];
+    if (def) {
+      document.getElementById(modelId).value = def.model;
+      document.getElementById(endpointId).value = def.endpoint;
+    }
+  });
+}
+
 // --- 10. INTEGRATIONS ---
 async function loadIntegrationsPage() {
-  const [ints, sp, ms, agents] = await Promise.all([
+  const [ints, sp, ms, agents, llm] = await Promise.all([
     api("/api/integrations/status"),
     api("/api/splunk/config"),
     api("/api/sentinel/config"),
     api("/api/collectors/agents"),
+    api("/api/settings/llm"),
   ]);
   document.getElementById("integrations-grid").innerHTML = ints
     .map(
@@ -930,11 +948,15 @@ async function loadIntegrationsPage() {
     .join("");
 
   const origin = window.location.origin;
+  const mobileUrl = `${origin}/mobile`;
   document.getElementById("int-endpoint-url").textContent = `${origin}/api/collectors/endpoint`;
   document.getElementById("int-splunk-webhook").textContent = `${origin}/api/collectors/splunk`;
   document.getElementById("int-sentinel-webhook").textContent = `${origin}/api/collectors/sentinel`;
   document.getElementById("int-win-cmd").textContent = `.\\windows_endpoint_collector.ps1 -EndpointUrl "${origin}" -TenantId "${appState.tenant || "acme-corp"}" -Loop -IntervalSeconds 30`;
   document.getElementById("int-lin-cmd").textContent = `python3 linux_endpoint_collector.py --url "${origin}" --tenant "${appState.tenant || "acme-corp"}" --watch --interval 30`;
+  document.getElementById("int-mobile-url").textContent = mobileUrl;
+  document.getElementById("btn-open-mobile-url").href = mobileUrl;
+  document.getElementById("int-mob-cmd").textContent = `python3 mobile_endpoint_collector.py --url "${origin}" --tenant "${appState.tenant || "acme-corp"}" --watch`;
 
   document.getElementById("int-agents-body").innerHTML = agents.length
     ? agents
@@ -962,8 +984,67 @@ async function loadIntegrationsPage() {
   document.getElementById("int-ms-client").value = ms.client_id || "";
   document.getElementById("int-ms-workspace").value = ms.workspace_id || "";
   document.getElementById("int-ms-kql").value = ms.kql_query || "SecurityAlert | union SecurityEvent | take 20";
+
+  document.getElementById("int-llm-provider").value = llm.provider;
+  document.getElementById("int-llm-model").value = llm.model || "";
+  document.getElementById("int-llm-endpoint").value = llm.endpoint_url || "";
+  document.getElementById("int-llm-active-label").textContent = llm.has_api_key
+    ? `Key stored (${llm.api_key_preview})`
+    : `Mode: ${llm.provider}`;
   applyRolePermissions();
 }
+
+bindLlmProviderDefaults("int-llm-provider", "int-llm-model", "int-llm-endpoint");
+bindLlmProviderDefaults("set-llm-provider", "set-llm-model", "set-llm-endpoint");
+
+document.getElementById("btn-copy-mobile-url").addEventListener("click", async () => {
+  const url = document.getElementById("int-mobile-url").textContent;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Mobile Agent URL copied! Open it in Safari/Chrome on your phone.");
+  } catch {
+    toast(url);
+  }
+});
+
+document.getElementById("btn-int-test-splunk").addEventListener("click", async () => {
+  const el = document.getElementById("int-sp-test-status");
+  el.textContent = "Testing Splunk connectivity...";
+  const r = await api("/api/splunk/test", { method: "POST" });
+  el.style.color = r.ok ? "var(--success)" : "var(--warning)";
+  el.textContent = r.ok ? r.message : `${r.error} ${r.hint ? "— " + r.hint : ""}`;
+});
+
+document.getElementById("btn-int-test-sentinel").addEventListener("click", async () => {
+  const el = document.getElementById("int-ms-test-status");
+  el.textContent = "Testing Microsoft Sentinel Log Analytics connectivity...";
+  const r = await api("/api/sentinel/test", { method: "POST" });
+  el.style.color = r.ok ? "var(--success)" : "var(--warning)";
+  el.textContent = r.ok ? r.message : `${r.error} ${r.hint ? "— " + r.hint : ""}`;
+});
+
+document.getElementById("btn-int-save-llm").addEventListener("click", async () => {
+  const r = await api("/api/settings/llm", {
+    method: "PUT",
+    body: JSON.stringify({
+      provider: document.getElementById("int-llm-provider").value,
+      model: document.getElementById("int-llm-model").value,
+      endpoint_url: document.getElementById("int-llm-endpoint").value,
+      api_key: document.getElementById("int-llm-key").value || null,
+    }),
+  });
+  document.getElementById("int-llm-key").value = "";
+  toast(`AI LLM updated: ${r.provider} (${r.model})`);
+  loadIntegrationsPage();
+});
+
+document.getElementById("btn-int-test-llm").addEventListener("click", async () => {
+  const el = document.getElementById("int-llm-test-status");
+  el.textContent = "Testing LLM connection...";
+  const r = await api("/api/settings/llm/test", { method: "POST" });
+  el.style.color = r.ok ? "var(--success)" : "var(--warning)";
+  el.textContent = r.ok ? r.message : `${r.error} ${r.hint ? "— " + r.hint : ""}`;
+});
 
 document.getElementById("btn-int-save-splunk").addEventListener("click", async () => {
   await api("/api/splunk/config", {
@@ -1066,6 +1147,14 @@ document.getElementById("btn-save-llm").addEventListener("click", async () => {
   document.getElementById("set-llm-key").value = "";
   toast(`AI provider updated: ${r.provider}`);
   loadSettingsPage();
+});
+
+document.getElementById("btn-test-llm").addEventListener("click", async () => {
+  const el = document.getElementById("set-llm-status");
+  el.textContent = "Testing connection...";
+  const r = await api("/api/settings/llm/test", { method: "POST" });
+  el.style.color = r.ok ? "var(--success)" : "var(--warning)";
+  el.textContent = r.ok ? r.message : `${r.error} ${r.hint ? "— " + r.hint : ""}`;
 });
 
 document.getElementById("btn-set-ingest").addEventListener("click", async () => {

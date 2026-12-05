@@ -228,14 +228,17 @@ def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
 def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) -> str:
     provider = cfg["provider"]
     model = cfg["model"]
-    endpoint = cfg["endpoint_url"]
+    endpoint = (cfg.get("endpoint_url") or "").strip().rstrip("/")
     api_key = cfg.get("api_key", "")
 
     with httpx.Client(timeout=25.0) as client:
         if provider == "gemini":
             if not api_key:
                 raise RuntimeError("Gemini API key is not configured.")
-            url = f"{endpoint.rstrip('/')}/models/{model}:generateContent?key={api_key}"
+            base = endpoint or "https://generativelanguage.googleapis.com/v1beta"
+            if "/models/" in base:
+                base = base.split("/models/", 1)[0].rstrip("/")
+            url = f"{base}/models/{model}:generateContent?key={api_key}"
             resp = client.post(
                 url,
                 json={
@@ -251,8 +254,11 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
         if provider == "openai":
             if not api_key:
                 raise RuntimeError("OpenAI API key is not configured.")
+            url = endpoint or "https://api.openai.com/v1/chat/completions"
+            if not url.endswith("/chat/completions"):
+                url = f"{url}/chat/completions"
             resp = client.post(
-                endpoint,
+                url,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json={
                     "model": model,
@@ -268,8 +274,11 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
             return data["choices"][0]["message"]["content"]
 
         if provider == "ollama":
+            url = endpoint or "http://localhost:11434/api/chat"
+            if not url.endswith("/api/chat") and not url.endswith("/api/generate"):
+                url = f"{url}/api/chat"
             resp = client.post(
-                endpoint,
+                url,
                 json={
                     "model": model,
                     "stream": False,
@@ -284,6 +293,41 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
             return data["message"]["content"]
 
     raise RuntimeError(f"Unsupported remote provider: {provider}")
+
+
+def test_llm_connection(conn: sqlite3.Connection) -> dict[str, Any]:
+    import time
+
+    cfg = get_llm_config(conn, include_secret=True)
+    provider = cfg["provider"]
+    if provider == "local_fallback":
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": cfg["model"],
+            "latency_ms": 1,
+            "message": "Built-in deterministic SOC analyst engine active (offline/zero-dependency).",
+        }
+    t0 = time.perf_counter()
+    try:
+        reply = _call_remote_llm(cfg, "Reply with the single word OK.", "Health check: respond OK.")
+        ms = round((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": cfg["model"],
+            "latency_ms": ms,
+            "reply": reply.strip()[:120],
+            "message": f"Connected to {provider.upper()} ({cfg['model']}) in {ms}ms.",
+        }
+    except Exception as exc:
+        ep = cfg.get("endpoint_url", "")
+        hint = ""
+        if provider == "ollama" and any(x in ep.lower() for x in ("localhost", "127.0.0.1")):
+            hint = "Localhost Ollama cannot be reached from Railway Cloud directly; run `cloudflared tunnel --url http://localhost:11434` (or ngrok) and paste the HTTPS tunnel URL."
+        elif provider in ("openai", "gemini"):
+            hint = "Check that your API key is valid and has quota enabled."
+        return {"ok": False, "provider": provider, "model": cfg["model"], "error": str(exc), "hint": hint}
 
 
 def investigate_incident(conn: sqlite3.Connection, incident_id: str, action: str = "investigate") -> dict[str, Any]:

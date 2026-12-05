@@ -120,6 +120,12 @@ def serve_ui() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+@app.get("/mobile", include_in_schema=False)
+@app.get("/mobile-agent", include_in_schema=False)
+def serve_mobile_agent() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "mobile.html"))
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "SentinelAI SOC"}
@@ -747,8 +753,10 @@ def get_integrations_status() -> list[dict[str, Any]]:
         ioc_cnt = conn.execute("SELECT COUNT(*) AS c FROM iocs").fetchone()["c"]
         rule_cnt = conn.execute("SELECT COUNT(*) AS c FROM detection_rules WHERE enabled = 1").fetchone()["c"]
         agent_cnt = conn.execute("SELECT COUNT(*) AS c FROM endpoint_agents").fetchone()["c"]
+        mobile_cnt = conn.execute("SELECT COUNT(*) AS c FROM endpoint_agents WHERE os_type IN ('Android', 'iOS')").fetchone()["c"]
         win_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%win%' OR LOWER(source) LIKE '%crowdstrike%' OR LOWER(source) LIKE '%sysmon%' OR LOWER(source) LIKE '%endpoint%'").fetchone()["c"]
         lin_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%linux%' OR LOWER(source) LIKE '%zeek%' OR LOWER(source) LIKE '%cicd%'").fetchone()["c"]
+        mob_ev_cnt = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE LOWER(source) LIKE '%mobile%'").fetchone()["c"]
         now = utc_now()
         return [
             {
@@ -797,6 +805,15 @@ def get_integrations_status() -> list[dict[str, Any]]:
                 "last_sync": now,
             },
             {
+                "id": "mobile-endpoints",
+                "name": "Phone / Mobile Endpoints (Android & iOS)",
+                "category": "Endpoint Collector",
+                "status": "active",
+                "configured": True,
+                "details": f"{mobile_cnt} mobile agent(s) · {mob_ev_cnt} mobile events · Web Agent /mobile & Termux collector",
+                "last_sync": now,
+            },
+            {
                 "id": "mitre-attack",
                 "name": "MITRE ATT&CK Enterprise Matrix",
                 "category": "Knowledge Base",
@@ -829,7 +846,7 @@ def get_integrations_status() -> list[dict[str, Any]]:
                 "category": "AI Engine",
                 "status": "connected" if llm["provider"] == "ollama" else "standby_fallback",
                 "configured": llm["provider"] == "ollama",
-                "details": "Local inference endpoint (zero data egress)",
+                "details": f"Endpoint: {llm['endpoint_url'] or 'http://localhost:11434/api/chat'} · Model: {llm['model']}",
                 "last_sync": llm.get("updated_at") or now,
             },
         ]
@@ -1010,6 +1027,12 @@ def pull_splunk_alerts(req: SplunkPullRequest) -> dict[str, Any]:
         )
 
 
+@app.post("/api/splunk/test")
+def test_splunk_integration() -> dict[str, Any]:
+    with get_conn() as conn:
+        return splunk_connector.test_splunk_connection(conn)
+
+
 @app.post("/api/collectors/splunk")
 def receive_splunk_webhook(
     payload: dict[str, Any] = Body(...),
@@ -1061,6 +1084,12 @@ def pull_sentinel_alerts(req: SentinelPullRequest) -> dict[str, Any]:
             limit=req.limit,
             tenant_id=req.tenant_id,
         )
+
+
+@app.post("/api/sentinel/test")
+def test_sentinel_integration() -> dict[str, Any]:
+    with get_conn() as conn:
+        return sentinel_connector.test_sentinel_connection(conn)
 
 
 @app.post("/api/collectors/sentinel")
@@ -1198,8 +1227,10 @@ def get_collector_script(kind: str) -> PlainTextResponse:
         p = collectors_dir / "windows_endpoint_collector.ps1"
     elif kind == "linux":
         p = collectors_dir / "linux_endpoint_collector.py"
+    elif kind == "mobile":
+        p = collectors_dir / "mobile_endpoint_collector.py"
     else:
-        raise HTTPException(status_code=404, detail="Unknown collector script kind (use windows or linux)")
+        raise HTTPException(status_code=404, detail="Unknown collector script kind (use windows, linux, or mobile)")
     if not p.exists():
         raise HTTPException(status_code=404, detail="Collector script file missing")
     return PlainTextResponse(p.read_text(encoding="utf-8"), media_type="text/plain")
@@ -1249,6 +1280,12 @@ def put_llm_settings(req: LLMConfigUpdate) -> dict[str, Any]:
             endpoint_url=req.endpoint_url,
             api_key=req.api_key,
         )
+
+
+@app.post("/api/settings/llm/test")
+def test_llm_integration() -> dict[str, Any]:
+    with get_conn() as conn:
+        return ai_engine.test_llm_connection(conn)
 
 
 @app.get("/api/audit")

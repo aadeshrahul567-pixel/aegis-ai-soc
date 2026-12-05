@@ -258,3 +258,29 @@ def ingest_sentinel_webhook(conn: sqlite3.Connection, payload: dict[str, Any], t
         auto_soar=False,
         tenant_id=tenant_id,
     )
+
+
+def test_sentinel_connection(conn: sqlite3.Connection) -> dict[str, Any]:
+    cfg = get_sentinel_config(conn, include_secret=True)
+    if not all([cfg["azure_tenant_id"], cfg["client_id"], cfg["workspace_id"], cfg.get("client_secret")]):
+        return {
+            "ok": False,
+            "mode": cfg["mode"],
+            "error": "Missing Azure Tenant ID, Client ID, Workspace ID, or Client Secret.",
+            "hint": "Fill in your Microsoft Entra App credentials and Log Analytics Workspace GUID, then save before testing.",
+        }
+    try:
+        rows = _fetch_live_sentinel_events(cfg, "SecurityAlert | take 1", limit=1)
+        return {
+            "ok": True,
+            "mode": cfg["mode"],
+            "records": len(rows),
+            "message": f"Authenticated to Azure Log Analytics workspace {cfg['workspace_id']} ({len(rows)} sample row(s)).",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "mode": cfg["mode"],
+            "error": str(exc),
+            "hint": "Ensure the Entra App has Log Analytics Reader RBAC on the workspace and the client secret is valid.",
+        }

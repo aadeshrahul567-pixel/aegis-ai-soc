@@ -241,8 +241,9 @@ def test_enterprise_modules_rules_assets_integrations_and_reports(soc_env):
     assert toggled["enabled"] is False
 
     integrations = soc_env.get_integrations_status()
-    assert len(integrations) == 9
+    assert len(integrations) == 10
     assert any(i["id"] == "microsoft-sentinel" for i in integrations)
+    assert any(i["id"] == "mobile-endpoints" for i in integrations)
     assert all("token" not in str(i).lower() or "token" in i["details"].lower() for i in integrations)
 
     assets = soc_env.list_assets()
@@ -361,3 +362,42 @@ def test_purge_simulated_preserves_manual_endpoints(tmp_path: Path, monkeypatch:
     deleted = main.delete_endpoint_agent("AGT-LINUX-MY-REAL-LINUX")
     assert deleted["status"] == "deleted"
     assert main.list_endpoint_agents() == []
+
+
+def test_mobile_phone_endpoint_and_connector_health_checks(soc_env):
+    # Mobile web agent HTML & Termux script
+    mob_page = soc_env.serve_mobile_agent()
+    assert "SentinelAI Phone Endpoint" in Path(mob_page.path).read_text(encoding="utf-8")
+    mob_script = soc_env.get_collector_script("mobile")
+    assert "mobile_security_checkin" in mob_script.body.decode("utf-8")
+
+    # Enroll Android & iOS phone endpoints
+    and_res = soc_env.receive_endpoint_telemetry(
+        EndpointTelemetryBatch(
+            hostname="Aadesh-Android",
+            os_type="Android",
+            ip_address="192.168.1.99",
+            tenant_id="acme-corp",
+            events=[{"source": "mobile:android", "event_type": "mobile_device_enrolled", "message": "Phone connected"}],
+        )
+    )
+    assert and_res["agent_id"] == "AGT-ANDROID-AADESH-ANDROID"
+
+    ios_res = soc_env.receive_endpoint_telemetry(
+        EndpointTelemetryBatch(
+            hostname="Aadesh-iPhone",
+            os_type="iOS",
+            ip_address="172.20.10.2",
+            tenant_id="acme-corp",
+            events=[{"source": "mobile:ios", "event_type": "mobile_phishing_report", "callback_domain": "invoice-portal-verify.top"}],
+        )
+    )
+    assert ios_res["agent_id"] == "AGT-IOS-AADESH-IPHONE"
+
+    # Connection test endpoints return structured diagnostics cleanly
+    sp_test = soc_env.test_splunk_integration()
+    assert sp_test["ok"] is False and "token" in sp_test["error"].lower()
+    ms_test = soc_env.test_sentinel_integration()
+    assert ms_test["ok"] is False and "missing" in ms_test["error"].lower()
+    llm_test = soc_env.test_llm_integration()
+    assert llm_test["ok"] is True and llm_test["provider"] == "local_fallback"

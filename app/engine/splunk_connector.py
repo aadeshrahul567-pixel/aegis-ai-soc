@@ -284,3 +284,41 @@ def pull_and_ingest_splunk(
         "incident_ids": sorted(incident_ids),
         "results": ingested,
     }
+
+
+def test_splunk_connection(conn: sqlite3.Connection) -> dict[str, Any]:
+    cfg = get_splunk_config(conn, include_secret=True)
+    base = cfg["base_url"].rstrip("/")
+    token = cfg.get("api_token", "")
+    if not token:
+        return {
+            "ok": False,
+            "mode": cfg["mode"],
+            "error": "Splunk Bearer token is missing.",
+            "hint": "Paste your Splunk REST API token and click Save Splunk Config (or use the Webhook/HEC URL for push events).",
+        }
+    try:
+        with httpx.Client(verify=cfg.get("verify_ssl", False), timeout=12.0) as client:
+            resp = client.get(
+                f"{base}/services/server/info",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"output_mode": "json"},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            entry = (payload.get("entry") or [{}])[0].get("content", {})
+            return {
+                "ok": True,
+                "mode": cfg["mode"],
+                "server_name": entry.get("serverName", "splunk"),
+                "version": entry.get("version", "unknown"),
+                "message": f"Connected to Splunk ({entry.get('serverName', base)}, v{entry.get('version', '?')}).",
+            }
+    except Exception as exc:
+        is_local = any(x in base.lower() for x in ("localhost", "127.0.0.1", ".local"))
+        hint = (
+            "Local Splunk URLs (.local / localhost) cannot be reached from Railway Cloud directly; expose port 8089 via Cloudflare Tunnel/ngrok or use Splunk Alert Webhooks."
+            if is_local
+            else "Verify the Splunk management port (:8089), firewall allowlist, and Bearer token."
+        )
+        return {"ok": False, "mode": cfg["mode"], "error": str(exc), "hint": hint}

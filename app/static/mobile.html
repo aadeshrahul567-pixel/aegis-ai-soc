@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <title>SentinelAI Mobile Endpoint Agent</title>
+    <style>
+      :root {
+        --bg: #0b1220;
+        --card: #151f2e;
+        --border: #263445;
+        --accent: #3b82f6;
+        --success: #22c55e;
+        --warning: #f59e0b;
+        --critical: #ef4444;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 16px;
+        line-height: 1.45;
+      }
+      .wrap { max-width: 520px; margin: 0 auto; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px;
+        margin-bottom: 12px;
+      }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .muted { color: var(--muted); font-size: 12px; }
+      label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+      input, select {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: #0f172a;
+        color: var(--text);
+        font-size: 14px;
+      }
+      .btn {
+        width: 100%;
+        padding: 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #1b2838;
+        color: var(--text);
+        font-weight: 600;
+        font-size: 14px;
+        cursor: pointer;
+        margin-top: 10px;
+      }
+      .btn-primary { background: var(--accent); border-color: var(--accent); }
+      .btn-warn { background: rgba(245, 158, 11, 0.16); border-color: var(--warning); color: #fcd34d; }
+      .pill {
+        display: inline-block;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+      }
+      .online { background: rgba(34, 197, 94, 0.15); color: var(--success); border: 1px solid rgba(34, 197, 94, 0.35); }
+      .isolated { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid var(--critical); }
+      .standby { background: rgba(148, 163, 184, 0.15); color: var(--muted); border: 1px solid var(--border); }
+      pre {
+        background: #09101c;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 10px;
+        font-size: 11px;
+        overflow-x: auto;
+        max-height: 220px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .iso-banner {
+        display: none;
+        background: rgba(239, 68, 68, 0.18);
+        border: 1px solid var(--critical);
+        color: #fecaca;
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 12px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <h1>SentinelAI Phone Endpoint</h1>
+            <div class="muted">Mobile telemetry &amp; SOC posture agent</div>
+          </div>
+          <span id="status-pill" class="pill standby">Offline</span>
+        </div>
+      </div>
+
+      <div id="iso-banner" class="iso-banner">
+        DEVICE ISOLATED BY SOC: Quarantine policy active on this endpoint from SentinelAI SOC console.
+      </div>
+
+      <div class="card">
+        <label>Device Name / Hostname</label>
+        <input id="dev-name" />
+        <label>Mobile OS</label>
+        <select id="dev-os">
+          <option value="Android">Android</option>
+          <option value="iOS">iPhone / iPad (iOS)</option>
+        </select>
+        <label>Tenant ID</label>
+        <input id="dev-tenant" value="acme-corp" />
+
+        <button class="btn btn-primary" id="btn-connect" type="button">Connect &amp; Start Streaming</button>
+        <button class="btn" id="btn-checkin" type="button">Send Security Posture Check-In</button>
+        <button class="btn btn-warn" id="btn-report-phish" type="button">Report Suspicious Link / SMS Alert</button>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">Live Telemetry Log</strong>
+          <span class="muted" id="agent-id-label">Not enrolled</span>
+        </div>
+        <pre id="log-out">Tap "Connect &amp; Start Streaming" to enroll this phone into SentinelAI.</pre>
+      </div>
+    </div>
+
+    <script>
+      const ua = navigator.userAgent || "";
+      const detectedOS = /iPhone|iPad|iPod/i.test(ua) ? "iOS" : "Android";
+      document.getElementById("dev-os").value = detectedOS;
+      const savedName = localStorage.getItem("sentinel_phone_name");
+      document.getElementById("dev-name").value =
+        savedName || (detectedOS === "iOS" ? "iPhone-Endpoint" : "Android-Phone");
+
+      let timer = null;
+      let enrolledOnce = false;
+
+      function logLine(msg) {
+        const el = document.getElementById("log-out");
+        el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+      }
+
+      async function gatherDeviceSnapshot(eventType, extra = {}) {
+        const navConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+        let battery = null;
+        if (navigator.getBattery) {
+          try {
+            const b = await navigator.getBattery();
+            battery = { level_pct: Math.round(b.level * 100), charging: b.charging };
+          } catch {}
+        }
+        return {
+          source: `mobile:${document.getElementById("dev-os").value.toLowerCase()}`,
+          event_type: eventType,
+          host: document.getElementById("dev-name").value.trim(),
+          os_type: document.getElementById("dev-os").value,
+          platform: navigator.platform || "mobile",
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          language: navigator.language || "en",
+          screen: `${window.screen.width}x${window.screen.height}`,
+          online: navigator.onLine,
+          network: navConn
+            ? { effectiveType: navConn.effectiveType, downlinkMbps: navConn.downlink, rttMs: navConn.rtt }
+            : null,
+          battery,
+          user_agent: ua,
+          ...extra,
+        };
+      }
+
+      async function shipEvents(events) {
+        const hostname = document.getElementById("dev-name").value.trim() || "Mobile-Device";
+        localStorage.setItem("sentinel_phone_name", hostname);
+        const osType = document.getElementById("dev-os").value;
+        const tenant = document.getElementById("dev-tenant").value.trim() || "acme-corp";
+
+        let publicIp = "mobile-client";
+        try {
+          const r = await fetch("https://api.ipify.org?format=json");
+          if (r.ok) publicIp = (await r.json()).ip || publicIp;
+        } catch {}
+
+        const resp = await fetch("/api/collectors/endpoint", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            hostname,
+            os_type: osType,
+            ip_address: publicIp,
+            agent_version: "1.2.0-mobile-web",
+            tenant_id: tenant,
+            events,
+          }),
+        });
+        const data = await resp.json();
+        document.getElementById("agent-id-label").textContent = data.agent_id || hostname;
+
+        const pill = document.getElementById("status-pill");
+        const banner = document.getElementById("iso-banner");
+        if (data.device_status === "isolated") {
+          pill.className = "pill isolated";
+          pill.textContent = "Isolated";
+          banner.style.display = "block";
+        } else {
+          pill.className = "pill online";
+          pill.textContent = "Online";
+          banner.style.display = "none";
+        }
+        logLine(`Shipped ${data.events_received} event(s) | status=${data.device_status} | alerts=${data.alerts_created}`);
+      }
+
+      document.getElementById("btn-connect").addEventListener("click", async () => {
+        if (timer) clearInterval(timer);
+        const ev = await gatherDeviceSnapshot(enrolledOnce ? "mobile_heartbeat_checkin" : "mobile_device_enrolled");
+        enrolledOnce = true;
+        await shipEvents([ev]);
+        timer = setInterval(async () => {
+          try {
+            await shipEvents([{ source: "endpoint:heartbeat", event_type: "agent_heartbeat", message: "Mobile agent heartbeat" }]);
+          } catch (e) {
+            logLine(`Heartbeat error: ${e.message}`);
+          }
+        }, 20000);
+      });
+
+      document.getElementById("btn-checkin").addEventListener("click", async () => {
+        const ev = await gatherDeviceSnapshot("mobile_security_posture_checkin");
+        await shipEvents([ev]);
+      });
+
+      document.getElementById("btn-report-phish").addEventListener("click", async () => {
+        const suspicious = prompt("Paste suspicious URL, SMS domain, or message to analyze:", "http://invoice-portal-verify.top/login");
+        if (!suspicious) return;
+        const ev = await gatherDeviceSnapshot("mobile_phishing_report", {
+          message: `User reported suspicious mobile SMS/link: ${suspicious}`,
+          callback_domain: suspicious.replace(/^https?:\/\//i, "").split("/")[0],
+          severity_hint: "high",
+        });
+        await shipEvents([ev]);
+      });
+
+      window.addEventListener("online", async () => {
+        if (enrolledOnce) await shipEvents([await gatherDeviceSnapshot("mobile_network_reconnected")]);
+      });
+    </script>
+  </body>
+</html>
