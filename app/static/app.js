@@ -803,7 +803,33 @@ window.dryRunPlaybook = async function (pbId) {
 
 // --- 9. ASSETS & ENDPOINTS ---
 async function loadAssetsPage() {
-  const assets = await api("/api/assets");
+  const [assets, agents] = await Promise.all([api("/api/assets"), api("/api/collectors/agents")]);
+  document.getElementById("assets-agents-body").innerHTML = agents.length
+    ? agents
+        .map(
+          (ag) => `<tr>
+            <td class="mono">${esc(ag.agent_id)}</td>
+            <td class="mono"><strong>${esc(ag.hostname)}</strong></td>
+            <td>${esc(ag.os_type)}</td>
+            <td class="mono">${esc(ag.ip_address)}</td>
+            <td class="mono">${ag.events_received}</td>
+            <td>${stPill(ag.status)}</td>
+            <td class="mono muted">${fmtTime(ag.last_seen)}</td>
+            <td>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-sm" onclick="viewDeviceLogs('${esc(ag.hostname)}')">View Logs</button>
+                ${
+                  ag.status === "isolated"
+                    ? `<button class="btn btn-success btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'release', '${esc(ag.hostname)}')">Release</button>`
+                    : `<button class="btn btn-danger btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'isolate', '${esc(ag.hostname)}')">Isolate</button>`
+                }
+              </div>
+            </td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="8" class="muted">No endpoint devices enrolled yet. Click "Connect New Endpoint" to stream Windows/Linux logs.</td></tr>`;
+
   document.getElementById("assets-table-body").innerHTML = assets.length
     ? assets
         .map(
@@ -818,7 +844,47 @@ async function loadAssetsPage() {
         )
         .join("")
     : `<tr><td colspan="6" class="muted">No tracked assets yet.</td></tr>`;
+  applyRolePermissions();
 }
+
+window.viewDeviceLogs = async function (hostname) {
+  const logs = await api(`/api/alerts?search=${encodeURIComponent(hostname)}`);
+  const drawer = document.getElementById("alert-drawer");
+  drawer.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <div><span class="mono muted">DEVICE LOG STREAM</span><h2 style="margin:2px 0 0;font-size:16px;">${esc(hostname)} (${logs.length} events)</h2></div>
+      <button class="btn btn-sm" onclick="document.getElementById('alert-drawer-backdrop').classList.remove('open')">Close</button>
+    </div>
+    ${
+      logs.length
+        ? logs
+            .map(
+              (l) => `<div class="card" style="margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;gap:6px;">
+                  <strong>${esc(l.title)}</strong>${sevBadge(l.severity)}
+                </div>
+                <div class="muted mono" style="margin:4px 0;">${esc(l.id)} · ${esc(l.source)} · Risk ${l.risk_score} · ML ${l.ml_anomaly_score} · ${fmtTime(l.created_at)}</div>
+                <pre class="code-block">${esc(JSON.stringify(l.raw_log, null, 2))}</pre>
+              </div>`
+            )
+            .join("")
+        : `<div class="muted">No events found for ${esc(hostname)}.</div>`
+    }
+  `;
+  document.getElementById("alert-drawer-backdrop").classList.add("open");
+};
+
+window.deviceAction = function (agentId, action, hostname) {
+  const verb = action === "isolate" ? "Isolate Endpoint Device" : "Release Device Isolation";
+  openConfirm(verb, `Confirm ${action.toUpperCase()} for device ${hostname} (${agentId})?`, async () => {
+    await api(`/api/collectors/agents/${agentId}/action`, {
+      method: "POST",
+      body: JSON.stringify({ action, approved_by: "Tier-3 SOC Lead" }),
+    });
+    toast(`Device ${hostname} -> ${action === "isolate" ? "ISOLATED" : "ONLINE"}`);
+    await loadAssetsPage();
+  });
+};
 
 // --- 10. INTEGRATIONS ---
 async function loadIntegrationsPage() {
@@ -844,8 +910,8 @@ async function loadIntegrationsPage() {
   document.getElementById("int-endpoint-url").textContent = `${origin}/api/collectors/endpoint`;
   document.getElementById("int-splunk-webhook").textContent = `${origin}/api/collectors/splunk`;
   document.getElementById("int-sentinel-webhook").textContent = `${origin}/api/collectors/sentinel`;
-  document.getElementById("int-win-cmd").textContent = `.\\windows_endpoint_collector.ps1 -EndpointUrl "${origin}" -TenantId "${appState.tenant || "acme-corp"}"`;
-  document.getElementById("int-lin-cmd").textContent = `python3 linux_endpoint_collector.py --url "${origin}" --tenant "${appState.tenant || "acme-corp"}"`;
+  document.getElementById("int-win-cmd").textContent = `.\\windows_endpoint_collector.ps1 -EndpointUrl "${origin}" -TenantId "${appState.tenant || "acme-corp"}" -Loop -IntervalSeconds 30`;
+  document.getElementById("int-lin-cmd").textContent = `python3 linux_endpoint_collector.py --url "${origin}" --tenant "${appState.tenant || "acme-corp"}" --watch --interval 30`;
 
   document.getElementById("int-agents-body").innerHTML = agents.length
     ? agents

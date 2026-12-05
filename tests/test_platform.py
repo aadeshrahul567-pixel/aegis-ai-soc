@@ -6,6 +6,7 @@ import pytest
 
 from app import main
 from app.models import (
+    AgentActionRequest,
     AIChatRequest,
     AIInvestigateRequest,
     EndpointTelemetryBatch,
@@ -277,6 +278,22 @@ def test_real_endpoint_collectors_splunk_webhook_and_microsoft_sentinel(soc_env)
 
     agents = soc_env.list_endpoint_agents()
     assert any(a["hostname"] == "WIN-CORP-42" and a["events_received"] == 3 for a in agents)
+
+    # Device isolation & release actions + isolated status preservation across heartbeats
+    iso_res = soc_env.manage_endpoint_agent("AGT-WINDOWS-WIN-CORP-42", AgentActionRequest(action="isolate"))
+    assert iso_res["status"] == "isolated"
+    ep_res2 = soc_env.receive_endpoint_telemetry(
+        EndpointTelemetryBatch(
+            hostname="WIN-CORP-42",
+            os_type="Windows",
+            ip_address="10.20.1.42",
+            tenant_id="acme-corp",
+            events=[{"source": "WinEventLog:System", "EventID": 7045, "ServiceName": "TestSvc"}],
+        )
+    )
+    assert ep_res2["device_status"] == "isolated"
+    rel_res = soc_env.manage_endpoint_agent("AGT-WINDOWS-WIN-CORP-42", AgentActionRequest(action="release"))
+    assert rel_res["status"] == "online"
 
     win_script = soc_env.get_collector_script("windows")
     assert "Get-WinEvent" in win_script.body.decode("utf-8")

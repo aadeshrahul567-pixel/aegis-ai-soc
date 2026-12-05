@@ -448,10 +448,24 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">Assets &amp; Endpoints</h1>
-              <div class="page-sub">Tracked workstations, servers, IAM principals, and live containment states</div>
+              <div class="page-sub">Manage live Windows/Linux endpoint agents, inspect host logs, and enforce isolation</div>
+            </div>
+            <button class="btn btn-sm" onclick="navigateTo('integrations')">Connect New Endpoint</button>
+          </div>
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-head">
+              <h2 class="card-title">Connected Windows &amp; Linux Endpoint Devices</h2>
+              <button class="btn btn-sm" onclick="loadAssetsPage()">Refresh Devices</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Agent ID</th><th>Hostname</th><th>OS</th><th>IP Address</th><th>Events</th><th>Status</th><th>Last Seen</th><th>Device Management</th></tr></thead>
+                <tbody id="assets-agents-body"></tbody>
+              </table>
             </div>
           </div>
           <div class="card">
+            <div class="card-head"><h2 class="card-title">All Tracked Assets &amp; Identity Posture</h2></div>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Asset / Identity</th><th>Type</th><th>Status</th><th>Alert Hits</th><th>Peak Risk</th><th>Last Updated</th></tr></thead>

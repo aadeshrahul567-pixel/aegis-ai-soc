@@ -127,6 +127,11 @@ class EndpointTelemetryBatch(BaseModel):
     events: list[dict[str, Any] | str] = Field(default_factory=list)
 
 
+class AgentActionRequest(BaseModel):
+    action: Literal["isolate", "release", "scan"]
+    approved_by: str = "Tier-3 SOC Lead"
+
+
 class ScenarioRunRequest(BaseModel):
     scenario_id: str
     stage_index: Optional[int] = Field(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import get_conn, init_db, json_loads, record_audit, utc_now
 from app.engine import ai_engine, detector, scenarios, sentinel_connector, soar, splunk_connector, threat_intel
 from app.models import (
+    AgentActionRequest,
     AIChatRequest,
     AIInvestigateRequest,
     AlertStatusUpdate,
@@ -1018,22 +1020,23 @@ def receive_endpoint_telemetry(batch: EndpointTelemetryBatch) -> dict[str, Any]:
     now = utc_now()
     agent_id = f"AGT-{batch.os_type.upper()}-{batch.hostname.upper()}"
     with get_conn() as conn:
-        existing = conn.execute("SELECT events_received FROM endpoint_agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        existing = conn.execute("SELECT events_received, status FROM endpoint_agents WHERE agent_id = ?", (agent_id,)).fetchone()
         prev_cnt = existing["events_received"] if existing else 0
+        cur_status = existing["status"] if (existing and existing["status"] == "isolated") else "online"
         new_cnt = prev_cnt + len(batch.events)
         conn.execute(
             """
             INSERT INTO endpoint_agents (agent_id, hostname, os_type, ip_address, agent_version, tenant_id, events_received, status, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'online', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(agent_id) DO UPDATE SET
                 ip_address = excluded.ip_address,
                 agent_version = excluded.agent_version,
                 tenant_id = excluded.tenant_id,
                 events_received = ?,
-                status = 'online',
+                status = ?,
                 last_seen = excluded.last_seen
             """,
-            (agent_id, batch.hostname, batch.os_type, batch.ip_address, batch.agent_version, batch.tenant_id, new_cnt, now, new_cnt),
+            (agent_id, batch.hostname, batch.os_type, batch.ip_address, batch.agent_version, batch.tenant_id, new_cnt, cur_status, now, new_cnt, cur_status),
         )
 
         ingested = []
@@ -1067,6 +1070,7 @@ def receive_endpoint_telemetry(batch: EndpointTelemetryBatch) -> dict[str, Any]:
         return {
             "agent_id": agent_id,
             "hostname": batch.hostname,
+            "device_status": cur_status,
             "events_received": len(batch.events),
             "alerts_created": len(ingested),
             "incident_ids": sorted(incident_ids),
@@ -1079,6 +1083,28 @@ def list_endpoint_agents() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM endpoint_agents ORDER BY last_seen DESC").fetchall()
         return [dict(r) for r in rows]
+
+
+@app.post("/api/collectors/agents/{agent_id}/action")
+def manage_endpoint_agent(agent_id: str, req: AgentActionRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM endpoint_agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Endpoint agent not found")
+        now = utc_now()
+        new_status = "isolated" if req.action == "isolate" else "online" if req.action == "release" else row["status"]
+        conn.execute("UPDATE endpoint_agents SET status = ?, last_seen = ? WHERE agent_id = ?", (new_status, now, agent_id))
+        host_key = f"host:{row['hostname']}"
+        conn.execute(
+            """
+            INSERT INTO entity_states (entity_key, entity_type, display_name, status, details_json, updated_at)
+            VALUES (?, 'host', ?, ?, ?, ?)
+            ON CONFLICT(entity_key) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
+            """,
+            (host_key, row["hostname"], new_status, json.dumps({"agent_id": agent_id}), now),
+        )
+        record_audit(conn, req.approved_by, f"DEVICE_{req.action.upper()}", agent_id, f"host={row['hostname']} status={new_status}")
+        return {"agent_id": agent_id, "hostname": row["hostname"], "status": new_status, "action": req.action, "updated_at": now}
 
 
 @app.get("/api/collectors/scripts/{kind}")
