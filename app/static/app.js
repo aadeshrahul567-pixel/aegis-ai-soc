@@ -3,6 +3,7 @@ const state = {
   scenarios: [],
   incidents: [],
   selectedIncidentId: null,
+  lastGraph: null,
   playbooks: [],
   autoRefreshTimer: null,
 };
@@ -13,6 +14,11 @@ function esc(val) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
 }
 
 function showToast(msg) {
@@ -44,6 +50,45 @@ function statusPill(st) {
   return `<span class="status-pill st-${esc(s)}">${esc(s)}</span>`;
 }
 
+function riskChip(score) {
+  const n = Number(score || 0);
+  const color = n >= 85 ? "var(--critical)" : n >= 65 ? "var(--high)" : n >= 40 ? "var(--medium)" : "var(--accent)";
+  return `<span class="risk-chip"><span>${n}</span><span class="risk-mini-bar"><span style="width:${n}%;background:${color};"></span></span></span>`;
+}
+
+// --- THEME & GUIDE PERSISTENCE ---
+function applyTheme(theme) {
+  const chosen = ["obsidian", "cyber", "light"].includes(theme) ? theme : "obsidian";
+  document.documentElement.setAttribute("data-theme", chosen);
+  localStorage.setItem("aegis_theme", chosen);
+  document.querySelectorAll(".theme-opt").forEach((b) => {
+    b.classList.toggle("active", b.dataset.themeChoice === chosen);
+  });
+  if (state.dashboard) {
+    renderRiskVelocitySvg(state.dashboard.timeline_series || []);
+    renderSeverityDonutAndCategories(
+      state.dashboard.severity_breakdown || {},
+      state.dashboard.category_breakdown || {},
+      state.dashboard.kpis?.total_alerts || 0
+    );
+  }
+  if (state.lastGraph) renderAttackGraphSvg(state.lastGraph);
+}
+
+document.querySelectorAll(".theme-opt").forEach((btn) => {
+  btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+});
+applyTheme(localStorage.getItem("aegis_theme") || "obsidian");
+
+const guideBanner = document.getElementById("guide-banner");
+if (localStorage.getItem("aegis_guide_dismissed") === "1" && guideBanner) {
+  guideBanner.style.display = "none";
+}
+document.getElementById("btn-dismiss-guide")?.addEventListener("click", () => {
+  localStorage.setItem("aegis_guide_dismissed", "1");
+  guideBanner.style.display = "none";
+});
+
 function switchTab(tabName) {
   document.querySelectorAll(".tab-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
@@ -67,6 +112,10 @@ function renderRiskVelocitySvg(series) {
     host.innerHTML = `<div class="muted" style="padding:24px 0;">No telemetry events ingested yet.</div>`;
     return;
   }
+  const gridColor = cssVar("--chart-grid", "#1e2c4a");
+  const labelColor = cssVar("--text-muted", "#8b9ec2");
+  const accentColor = cssVar("--accent", "#38bdf8");
+
   const w = 620;
   const h = 165;
   const padX = 28;
@@ -77,7 +126,7 @@ function renderRiskVelocitySvg(series) {
   const step = chartW / Math.max(series.length, 1);
 
   const colorFor = (sev) =>
-    sev === "critical" ? "#ef4444" : sev === "high" ? "#f97316" : sev === "medium" ? "#eab308" : "#38bdf8";
+    sev === "critical" ? "#ef4444" : sev === "high" ? "#f97316" : sev === "medium" ? "#eab308" : accentColor;
 
   const pts = [];
   const bars = series
@@ -90,19 +139,19 @@ function renderRiskVelocitySvg(series) {
         <title>${esc(item.id)} (${esc(item.label)}) · Risk ${item.risk_score}/100\n${esc(item.title)}</title>
         <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(
         1
-      )}" rx="4" fill="${colorFor(item.severity)}" fill-opacity="0.72" />
-        <text x="${cx.toFixed(1)}" y="${h - 3}" text-anchor="middle" fill="#6f83a8" font-size="8.5">${esc(
+      )}" rx="5" fill="${colorFor(item.severity)}" fill-opacity="0.78" />
+        <text x="${cx.toFixed(1)}" y="${h - 3}" text-anchor="middle" fill="${labelColor}" font-size="8.5">${esc(
         item.label.slice(0, 6)
       )}</text>
       </g>`;
     })
     .join("");
 
-  const poly = pts.length > 1 ? `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${pts.join(" ")}" />` : "";
+  const poly = pts.length > 1 ? `<polyline fill="none" stroke="${accentColor}" stroke-width="2" points="${pts.join(" ")}" />` : "";
   host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:170px;display:block;">
-    <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="#1c2944" stroke-dasharray="3 3"/>
-    <line x1="${padX}" y1="${padY + chartH / 2}" x2="${w - padX}" y2="${padY + chartH / 2}" stroke="#1c2944" stroke-dasharray="3 3"/>
-    <line x1="${padX}" y1="${padY + chartH}" x2="${w - padX}" y2="${padY + chartH}" stroke="#273a61"/>
+    <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="${gridColor}" stroke-dasharray="3 3"/>
+    <line x1="${padX}" y1="${padY + chartH / 2}" x2="${w - padX}" y2="${padY + chartH / 2}" stroke="${gridColor}" stroke-dasharray="3 3"/>
+    <line x1="${padX}" y1="${padY + chartH}" x2="${w - padX}" y2="${padY + chartH}" stroke="${gridColor}"/>
     ${bars}
     ${poly}
   </svg>`;
@@ -110,6 +159,10 @@ function renderRiskVelocitySvg(series) {
 
 function renderSeverityDonutAndCategories(sev, cats, totalAlerts) {
   const donut = document.getElementById("svg-severity-donut");
+  const trackColor = cssVar("--chart-grid", "#1e2c4a");
+  const textColor = cssVar("--text", "#eef3fb");
+  const mutedColor = cssVar("--text-muted", "#8b9ec2");
+
   const total = Math.max(totalAlerts, 1);
   const segs = [
     { key: "critical", val: sev.critical || 0, color: "#ef4444" },
@@ -133,10 +186,10 @@ function renderSeverityDonutAndCategories(sev, cats, totalAlerts) {
     .join("");
 
   donut.innerHTML = `<svg viewBox="0 0 112 112" style="width:118px;height:118px;display:block;margin:auto;">
-    <circle cx="56" cy="56" r="${r}" fill="transparent" stroke="#18233c" stroke-width="12" />
+    <circle cx="56" cy="56" r="${r}" fill="transparent" stroke="${trackColor}" stroke-width="12" />
     ${circles}
-    <text x="56" y="54" text-anchor="middle" fill="#eaf0fa" font-size="18" font-weight="800">${totalAlerts}</text>
-    <text x="56" y="68" text-anchor="middle" fill="#8b9ec2" font-size="9">ALERTS</text>
+    <text x="56" y="54" text-anchor="middle" fill="${textColor}" font-size="18" font-weight="800">${totalAlerts}</text>
+    <text x="56" y="68" text-anchor="middle" fill="${mutedColor}" font-size="9">ALERTS</text>
   </svg>`;
   document.getElementById("severity-summary-label").textContent = `${sev.critical || 0} Crit · ${sev.high || 0} High`;
 
@@ -177,7 +230,7 @@ function renderIncidentsTable() {
             <td class="mono">${esc(i.id)}</td>
             <td><strong>${esc(i.title)}</strong><div class="muted">${esc(i.category)}</div></td>
             <td>${sevBadge(i.severity)}</td>
-            <td class="mono">${i.risk_score}</td>
+            <td>${riskChip(i.risk_score)}</td>
             <td>${statusPill(i.status)}</td>
             <td class="mono">${esc((i.mitre_chain || []).slice(0, 4).join(", "))}</td>
           </tr>`
@@ -208,38 +261,63 @@ async function refreshOverview() {
   const llm = dash.llm || {};
   document.getElementById("llm-pill").textContent = `AI: ${llm.provider || "local_fallback"}`;
 
-  document.getElementById("kpi-grid").innerHTML = `
+  const kpiCards = [
+    {
+      label: "Active Incidents",
+      val: k.open_incidents,
+      color: "var(--critical)",
+      sub: `${k.contained_incidents} contained / ${k.total_incidents} total`,
+      pct: k.total_incidents ? Math.round((k.open_incidents / k.total_incidents) * 100) : 0,
+      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    },
+    {
+      label: "Containment Rate",
+      val: `${k.containment_rate ?? 0}%`,
+      color: "var(--low)",
+      sub: `${k.contained_entities} isolated/locked entities`,
+      pct: k.containment_rate ?? 0,
+      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+    },
+    {
+      label: "Critical & High Alerts",
+      val: k.critical_alerts + k.high_alerts,
+      color: "var(--high)",
+      sub: `${k.critical_alerts} critical · ${k.total_alerts} total ingested`,
+      pct: k.total_alerts ? Math.round(((k.critical_alerts + k.high_alerts) / k.total_alerts) * 100) : 0,
+      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+    },
+    {
+      label: "Threat Intel IOC Hits",
+      val: k.ioc_hits,
+      color: "var(--accent)",
+      sub: `Across ${k.ioc_total || 11} active indicators`,
+      pct: Math.min(100, k.ioc_hits * 12),
+      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>`,
+    },
+    {
+      label: "Mean Telemetry Risk",
+      val: `${k.avg_risk_score}<span style="font-size:14px;color:var(--text-muted);">/100</span>`,
+      color: "var(--medium)",
+      sub: "Behavioral + IOC composite score",
+      pct: k.avg_risk_score,
+      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
+    },
+  ];
+
+  document.getElementById("kpi-grid").innerHTML = kpiCards
+    .map(
+      (c) => `
     <div class="kpi-card">
-      <div class="kpi-label">Active Incidents</div>
-      <div class="kpi-val" style="color:var(--critical);">${k.open_incidents}</div>
-      <div class="kpi-sub">${k.contained_incidents} contained / ${k.total_incidents} total</div>
-      <div class="kpi-bar"><span style="width:${k.total_incidents ? Math.round((k.open_incidents / k.total_incidents) * 100) : 0}%;background:var(--critical);"></span></div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Containment Rate</div>
-      <div class="kpi-val" style="color:var(--low);">${k.containment_rate ?? 0}%</div>
-      <div class="kpi-sub">${k.contained_entities} isolated/locked entities</div>
-      <div class="kpi-bar"><span style="width:${k.containment_rate ?? 0}%;background:var(--low);"></span></div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Critical &amp; High Alerts</div>
-      <div class="kpi-val" style="color:var(--high);">${k.critical_alerts + k.high_alerts}</div>
-      <div class="kpi-sub">${k.critical_alerts} critical · ${k.total_alerts} total ingested</div>
-      <div class="kpi-bar"><span style="width:${k.total_alerts ? Math.round(((k.critical_alerts + k.high_alerts) / k.total_alerts) * 100) : 0}%;background:var(--high);"></span></div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Threat Intel IOC Hits</div>
-      <div class="kpi-val" style="color:var(--accent);">${k.ioc_hits}</div>
-      <div class="kpi-sub">Across ${k.ioc_total || 11} active indicators</div>
-      <div class="kpi-bar"><span style="width:${Math.min(100, k.ioc_hits * 12)}%;background:var(--accent);"></span></div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Mean Telemetry Risk</div>
-      <div class="kpi-val">${k.avg_risk_score}<span style="font-size:14px;color:var(--text-muted);">/100</span></div>
-      <div class="kpi-sub">Behavioral + IOC composite score</div>
-      <div class="kpi-bar"><span style="width:${k.avg_risk_score}%;background:var(--medium);"></span></div>
-    </div>
-  `;
+      <div class="kpi-top">
+        <div class="kpi-label">${c.label}</div>
+        <div class="kpi-icon" style="color:${c.color};">${c.icon}</div>
+      </div>
+      <div class="kpi-val" style="color:${c.color};">${c.val}</div>
+      <div class="kpi-sub">${c.sub}</div>
+      <div class="kpi-bar"><span style="width:${c.pct}%;background:${c.color};"></span></div>
+    </div>`
+    )
+    .join("");
 
   renderRiskVelocitySvg(dash.timeline_series || []);
   renderSeverityDonutAndCategories(dash.severity_breakdown || {}, dash.category_breakdown || {}, k.total_alerts);
@@ -253,9 +331,9 @@ async function refreshOverview() {
             <span class="badge sev-info">${esc(s.category)}</span>
             <span class="muted mono">${esc(s.id)}</span>
           </div>
-          <div style="font-weight:700;margin-top:6px;">${esc(s.name)}</div>
+          <div style="font-weight:750;margin-top:7px;font-size:13.5px;">${esc(s.name)}</div>
           <div class="muted" style="margin-top:3px;">${esc(s.industry_context)}</div>
-          <div style="font-size:12px;color:#cbd5e1;margin-top:6px;">${esc(s.summary)}</div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:7px;">${esc(s.summary)}</div>
         </div>
         <div>
           <div class="stage-chips" style="margin-bottom:10px;">
@@ -301,7 +379,7 @@ async function refreshOverview() {
             <td class="mono">${esc(a.source)}</td>
             <td>${esc(a.category)}</td>
             <td>${sevBadge(a.severity)}</td>
-            <td class="mono">${a.risk_score}</td>
+            <td>${riskChip(a.risk_score)}</td>
             <td class="mono">${esc((a.mitre_techniques || []).join(", "))}</td>
             <td>${statusPill(a.status)}</td>
           </tr>`
@@ -361,6 +439,7 @@ document.getElementById("btn-auto-refresh").addEventListener("click", (e) => {
 
 // --- TAB 2: INVESTIGATION & AI COPILOT ---
 function renderAttackGraphSvg(graph) {
+  state.lastGraph = graph;
   const host = document.getElementById("inv-attack-graph");
   const nodes = graph.nodes || [];
   const edges = graph.edges || [];
@@ -368,6 +447,15 @@ function renderAttackGraphSvg(graph) {
     host.innerHTML = `<div class="muted" style="padding:20px;">No entity graph edges available yet.</div>`;
     return;
   }
+
+  const edgeStroke = cssVar("--border-bright", "#2d426d");
+  const edgeLabelColor = cssVar("--text-muted", "#8b9ec2");
+  const nodeBg = cssVar("--graph-node-bg", "#121e38");
+  const centerBg = cssVar("--graph-center-bg", "#1e1b4b");
+  const containedBg = cssVar("--graph-contained-bg", "#0d2b1f");
+  const textColor = cssVar("--text", "#eef3fb");
+  const accentColor = cssVar("--accent", "#38bdf8");
+  const containedSub = cssVar("--low-text", "#86efac");
 
   const w = 540;
   const h = 250;
@@ -394,8 +482,8 @@ function renderAttackGraphSvg(graph) {
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
       return `<g>
-        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="#2d426d" stroke-width="1.6" stroke-dasharray="4 3"/>
-        <text x="${mx.toFixed(1)}" y="${(my - 3).toFixed(1)}" text-anchor="middle" fill="#6f83a8" font-size="8.5">${esc(e.label)}</text>
+        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${edgeStroke}" stroke-width="1.6" stroke-dasharray="4 3"/>
+        <text x="${mx.toFixed(1)}" y="${(my - 3).toFixed(1)}" text-anchor="middle" fill="${edgeLabelColor}" font-size="8.5">${esc(e.label)}</text>
       </g>`;
     })
     .join("");
@@ -404,14 +492,14 @@ function renderAttackGraphSvg(graph) {
     .map((n, idx) => {
       const p = pos[n.id];
       const contained = isContained(n.status);
-      const fill = idx === 0 ? "#1e1b4b" : contained ? "#0c2b1e" : "#13203d";
-      const stroke = idx === 0 ? "#ef4444" : contained ? "#22c55e" : "#38bdf8";
+      const fill = idx === 0 ? centerBg : contained ? containedBg : nodeBg;
+      const stroke = idx === 0 ? "#ef4444" : contained ? "#22c55e" : accentColor;
       const labelShort = n.label.length > 22 ? n.label.slice(0, 20) + ".." : n.label;
       return `<g>
         <title>${esc(n.kind)}: ${esc(n.label)} (${esc(n.status)})</title>
-        <rect x="${(p.x - 62).toFixed(1)}" y="${(p.y - 18).toFixed(1)}" width="124" height="36" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>
-        <text x="${p.x.toFixed(1)}" y="${(p.y - 2).toFixed(1)}" text-anchor="middle" fill="#eaf0fa" font-size="9.5" font-weight="700">${esc(labelShort)}</text>
-        <text x="${p.x.toFixed(1)}" y="${(p.y + 10).toFixed(1)}" text-anchor="middle" fill="${contained ? "#86efac" : "#8b9ec2"}" font-size="8">${esc(n.sublabel)} · ${esc(n.status.toUpperCase())}</text>
+        <rect x="${(p.x - 62).toFixed(1)}" y="${(p.y - 18).toFixed(1)}" width="124" height="36" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>
+        <text x="${p.x.toFixed(1)}" y="${(p.y - 2).toFixed(1)}" text-anchor="middle" fill="${textColor}" font-size="9.5" font-weight="700">${esc(labelShort)}</text>
+        <text x="${p.x.toFixed(1)}" y="${(p.y + 10).toFixed(1)}" text-anchor="middle" fill="${contained ? containedSub : edgeLabelColor}" font-size="8">${esc(n.sublabel)} · ${esc(n.status.toUpperCase())}</text>
       </g>`;
     })
     .join("");
@@ -648,7 +736,7 @@ document.getElementById("btn-enrich").addEventListener("click", async () => {
     ? res.results
         .map(
           (r) => `
-          <div class="card" style="padding:10px;margin-bottom:8px;background:#090f1d;">
+          <div class="card" style="padding:10px;margin-bottom:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <strong class="mono">${esc(r.indicator)} (${esc(r.ioc_type)})</strong>
               <span>${sevBadge(r.threat_level)} · <strong>${esc(r.verdict.toUpperCase())}</strong> (${r.confidence}%)</span>
@@ -876,11 +964,14 @@ function renderCmdResults(q = "") {
   for (const s of state.scenarios || []) {
     items.push({ label: `Simulate: ${s.name}`, kind: "Scenario", action: () => runScenario(s.id, null) });
   }
+  items.push({ label: "Switch Theme: Obsidian Dark", kind: "Theme", action: () => applyTheme("obsidian") });
+  items.push({ label: "Switch Theme: Cyber Indigo", kind: "Theme", action: () => applyTheme("cyber") });
+  items.push({ label: "Switch Theme: Executive Daylight", kind: "Theme", action: () => applyTheme("light") });
   items.push({ label: "Go to Threat Intel & MITRE ATT&CK", kind: "Tab", action: () => switchTab("intel") });
   items.push({ label: "Go to SOAR Playbooks & Audit", kind: "Tab", action: () => switchTab("soar") });
   items.push({ label: "Go to AI Settings & Log Ingestion", kind: "Tab", action: () => switchTab("settings") });
 
-  const matched = items.filter((x) => !ql || x.label.toLowerCase().includes(ql) || x.kind.toLowerCase().includes(ql)).slice(0, 10);
+  const matched = items.filter((x) => !ql || x.label.toLowerCase().includes(ql) || x.kind.toLowerCase().includes(ql)).slice(0, 12);
   const host = document.getElementById("cmd-results");
   host.innerHTML = matched
     .map(

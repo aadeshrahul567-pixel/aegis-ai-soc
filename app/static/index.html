@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="obsidian">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisAI SOC — Enterprise Security Operations & Threat Intelligence</title>
+  <title>AegisAI SOC — Enterprise Security Operations &amp; Threat Intelligence</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,7 +12,12 @@
     <aside class="sidebar">
       <div>
         <div class="brand">
-          <div class="brand-logo">A</div>
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
           <div>
             <div class="brand-title">AegisAI SOC</div>
             <div class="brand-sub">Enterprise SecOps</div>
@@ -22,11 +27,17 @@
         <div class="nav-section-label">Operations</div>
         <div class="nav-list">
           <button class="tab-btn active" data-tab="overview">
-            <span>Command Center</span>
+            <span class="tab-btn-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span>Command Center</span>
+            </span>
             <span class="nav-badge alert-hot" id="nav-badge-open">0</span>
           </button>
           <button class="tab-btn" data-tab="investigate">
-            <span>Investigation &amp; Copilot</span>
+            <span class="tab-btn-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
+              <span>Investigation &amp; AI</span>
+            </span>
             <span class="nav-badge" id="nav-badge-inc">0</span>
           </button>
         </div>
@@ -34,11 +45,17 @@
         <div class="nav-section-label">Intelligence &amp; Response</div>
         <div class="nav-list">
           <button class="tab-btn" data-tab="intel">
-            <span>Threat Intel &amp; MITRE</span>
+            <span class="tab-btn-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/><path d="M2 12h20"/></svg>
+              <span>Threat Intel &amp; MITRE</span>
+            </span>
             <span class="nav-badge" id="nav-badge-ioc">0</span>
           </button>
           <button class="tab-btn" data-tab="soar">
-            <span>SOAR Playbooks &amp; Audit</span>
+            <span class="tab-btn-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>SOAR &amp; Audit</span>
+            </span>
             <span class="nav-badge" id="nav-badge-pb">4</span>
           </button>
         </div>
@@ -46,7 +63,10 @@
         <div class="nav-section-label">Platform</div>
         <div class="nav-list">
           <button class="tab-btn" data-tab="settings">
-            <span>AI Engine &amp; Ingestion</span>
+            <span class="tab-btn-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
+              <span>AI Engine &amp; Ingestion</span>
+            </span>
           </button>
         </div>
       </div>
@@ -67,10 +87,19 @@
     <div class="main-col">
       <header class="topbar">
         <button class="cmd-trigger" id="btn-open-cmd" type="button">
-          <span>Search incidents, IOCs, playbooks, scenarios...</span>
+          <span class="cmd-trigger-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <span>Quick jump: incidents, IOCs, scenarios...</span>
+          </span>
           <span class="kbd">Ctrl+K</span>
         </button>
+
         <div class="topbar-right">
+          <div class="theme-switcher" role="group" aria-label="Theme Switcher">
+            <button class="theme-opt active" data-theme-choice="obsidian" type="button">Obsidian</button>
+            <button class="theme-opt" data-theme-choice="cyber" type="button">Cyber</button>
+            <button class="theme-opt" data-theme-choice="light" type="button">Daylight</button>
+          </div>
           <span class="pill"><span class="dot"></span> Telemetry Live</span>
           <span class="pill" id="llm-pill">AI: local_fallback</span>
           <button class="btn btn-sm" id="btn-auto-refresh" type="button">Auto-Refresh: OFF</button>
@@ -80,6 +109,16 @@
       <main class="container">
         <!-- TAB 1: COMMAND CENTER -->
         <section id="tab-overview" class="tab-panel active">
+          <div class="guide-banner" id="guide-banner">
+            <div class="guide-steps">
+              <strong style="color:var(--accent);">Quick SOC Workflow:</strong>
+              <span class="guide-step"><span class="guide-num">1</span> Simulate a real-world attack below</span>
+              <span class="guide-step"><span class="guide-num">2</span> Click any incident for AI Root-Cause &amp; Graph</span>
+              <span class="guide-step"><span class="guide-num">3</span> Execute SOAR Playbook to isolate &amp; contain</span>
+            </div>
+            <button class="btn btn-sm" id="btn-dismiss-guide" type="button">Dismiss</button>
+          </div>
+
           <div class="kpi-grid" id="kpi-grid"></div>
 
           <div class="grid-analytics">
