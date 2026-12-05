@@ -184,12 +184,20 @@ def _evaluate_detections(
             techniques.add("T1110.004")
             title = f"Endpoint Authentication Failure on {entities['hosts'][0] if entities['hosts'] else 'Host'}"
 
-        if ev_code in ("4697", "4698", "4720") or "useradd" in raw_text or "scheduled_task" in event_type:
+        if ev_code in ("4697", "4698", "4720", "7045") or "useradd" in raw_text or "scheduled_task" in event_type:
             risk_score += 46
             reasons.append(f"Persistence or privilege artifact detected on endpoint (EventID {ev_code or 'Linux useradd/service'}).")
             tactics.update(["Persistence", "Privilege Escalation"])
             techniques.update(["T1098", "T1053.005"])
-            title = f"Endpoint Persistence / Account Creation on {entities['hosts'][0] if entities['hosts'] else 'Host'}"
+            title = f"Endpoint Persistence / Service Creation on {entities['hosts'][0] if entities['hosts'] else 'Host'}"
+
+        dst_port = int(log_obj.get("dst_port", 0) or 0)
+        if dst_port in (4444, 1337, 9001, 5555, 6666, 3389, 22):
+            risk_score += 34
+            reasons.append(f"Suspicious outbound connection to sensitive/C2 port {dst_port}.")
+            tactics.add("Command and Control")
+            techniques.add("T1071.001")
+            title = f"Suspicious Outbound Port {dst_port} from {entities['hosts'][0] if entities['hosts'] else 'Endpoint'}"
 
         if "sudo:" in raw_text or ev_code == "4672":
             risk_score += 28
