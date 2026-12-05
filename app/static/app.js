@@ -227,7 +227,11 @@ async function loadOverview() {
   const k = dash.kpis;
   document.getElementById("nav-cnt-alerts").textContent = k.total_alerts;
   document.getElementById("nav-cnt-inc").textContent = k.open_incidents;
-  document.getElementById("demo-data-badge").textContent = dash.splunk?.mode === "live" ? "Live Splunk Telemetry" : "Simulated Lab Data";
+  const epCount = k.endpoint_agents_count ?? 0;
+  document.getElementById("demo-data-badge").textContent =
+    epCount > 0 || dash.splunk?.mode === "live"
+      ? `Live Telemetry (${epCount} Endpoint${epCount === 1 ? "" : "s"})`
+      : "Awaiting Endpoint Telemetry";
 
   const cards = [
     { label: "Total Security Alerts", val: k.total_alerts, delta: "+12% vs 24h", color: "var(--accent)" },
@@ -341,10 +345,10 @@ document.getElementById("btn-run-all-scenarios").addEventListener("click", async
 });
 
 document.getElementById("btn-reset-demo").addEventListener("click", () => {
-  openConfirm("Reset Lab Telemetry", "Clear all simulated alerts, incidents, and playbook runs and restore baseline demo seed?", async () => {
-    await api("/api/system/reset-demo?seed_default=true", { method: "POST" });
+  openConfirm("Purge Simulated Data", "Remove all simulated scenario/lab endpoints and alerts while keeping manually configured endpoints and their real logs?", async () => {
+    const res = await api("/api/system/purge-simulated", { method: "POST" });
     appState.selectedIncidentId = null;
-    toast("Lab data reset.");
+    toast(`Removed ${res.alerts_removed} simulated alerts & kept ${res.manual_agents_kept} manual endpoint(s).`);
     await loadOverview();
   });
 });
@@ -823,6 +827,7 @@ async function loadAssetsPage() {
                     ? `<button class="btn btn-success btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'release', '${esc(ag.hostname)}')">Release</button>`
                     : `<button class="btn btn-danger btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'isolate', '${esc(ag.hostname)}')">Isolate</button>`
                 }
+                <button class="btn btn-sm role-write" onclick="deviceRemove('${esc(ag.agent_id)}', '${esc(ag.hostname)}')">Remove</button>
               </div>
             </td>
           </tr>`
@@ -885,6 +890,24 @@ window.deviceAction = function (agentId, action, hostname) {
     await loadAssetsPage();
   });
 };
+
+window.deviceRemove = function (agentId, hostname) {
+  openConfirm("Remove Endpoint Device", `Unenroll ${hostname} (${agentId}) from SentinelAI?`, async () => {
+    await api(`/api/collectors/agents/${agentId}`, { method: "DELETE" });
+    toast(`Removed endpoint ${hostname}`);
+    await loadAssetsPage();
+    await loadOverview();
+  });
+};
+
+document.getElementById("btn-purge-assets-sim").addEventListener("click", () => {
+  openConfirm("Purge Simulated Endpoints", "Remove all simulated endpoints and lab assets while preserving manually configured endpoints?", async () => {
+    const res = await api("/api/system/purge-simulated", { method: "POST" });
+    toast(`Purged ${res.entities_removed} simulated asset(s); kept ${res.manual_agents_kept} manual endpoint(s).`);
+    await loadAssetsPage();
+    await loadOverview();
+  });
+});
 
 // --- 10. INTEGRATIONS ---
 async function loadIntegrationsPage() {

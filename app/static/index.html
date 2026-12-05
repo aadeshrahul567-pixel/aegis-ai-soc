@@ -139,13 +139,13 @@
           <div class="page-header">
             <div>
               <h1 class="page-title">Security Operations Overview</h1>
-              <div class="page-sub">Real-time Splunk SIEM telemetry, ML anomaly detection &amp; incident triage <span class="badge sev-info" id="demo-data-badge">Simulated Lab Data Active</span></div>
+              <div class="page-sub">Real-time Endpoint, Splunk &amp; Sentinel telemetry, ML anomaly detection &amp; incident triage <span class="badge sev-info" id="demo-data-badge">Live Endpoint Telemetry</span></div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm role-write" id="btn-pull-splunk-top" type="button">Pull 10 Splunk Alerts</button>
               <button class="btn btn-primary btn-sm role-write" id="btn-pull-sentinel-top" type="button">Pull Microsoft Sentinel</button>
               <button class="btn btn-sm role-write" id="btn-run-all-scenarios" type="button">Simulate Attack Scenarios</button>
-              <button class="btn btn-sm role-write" id="btn-reset-demo" type="button">Reset Lab Data</button>
+              <button class="btn btn-sm role-write" id="btn-reset-demo" type="button">Purge Simulated Data</button>
             </div>
           </div>
 
@@ -450,7 +450,10 @@
               <h1 class="page-title">Assets &amp; Endpoints</h1>
               <div class="page-sub">Manage live Windows/Linux endpoint agents, inspect host logs, and enforce isolation</div>
             </div>
-            <button class="btn btn-sm" onclick="navigateTo('integrations')">Connect New Endpoint</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm role-write" id="btn-purge-assets-sim" type="button">Purge Simulated Endpoints</button>
+              <button class="btn btn-sm" onclick="navigateTo('integrations')">Connect New Endpoint</button>
+            </div>
           </div>
           <div class="card" style="margin-bottom:14px;">
             <div class="card-head">

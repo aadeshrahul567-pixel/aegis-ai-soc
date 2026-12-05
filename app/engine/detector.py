@@ -320,7 +320,14 @@ def _evaluate_detections(
     }
 
 
-def _register_entity_states(conn: sqlite3.Connection, category: str, entities: dict[str, Any]) -> None:
+def _is_simulated_scenario(scenario_id: str | None) -> bool:
+    if not scenario_id:
+        return False
+    sid = scenario_id.upper()
+    return sid.startswith("SCN-") or sid in ("SPLUNK-SIM-PULL", "SPLUNK-SIEM-PULL", "MS-SENTINEL-SIM-PULL", "MS-SENTINEL-PULL")
+
+
+def _register_entity_states(conn: sqlite3.Connection, category: str, entities: dict[str, Any], origin: str = "manual") -> None:
     now = utc_now()
     entries: list[tuple[str, str, str, str]] = []
     for u in entities.get("users", []):
@@ -336,15 +343,23 @@ def _register_entity_states(conn: sqlite3.Connection, category: str, entities: d
         entries.append((f"package:{p}", "package", p, "installed"))
 
     for key, etype, disp, default_status in entries:
-        existing = conn.execute("SELECT entity_key FROM entity_states WHERE entity_key = ?", (key,)).fetchone()
+        existing = conn.execute("SELECT entity_key, details_json FROM entity_states WHERE entity_key = ?", (key,)).fetchone()
         if not existing:
             conn.execute(
                 """
                 INSERT INTO entity_states (entity_key, entity_type, display_name, status, details_json, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (key, etype, disp, default_status, json.dumps({"category": category}), now),
+                (key, etype, disp, default_status, json.dumps({"category": category, "origin": origin}), now),
             )
+        elif origin != "simulated":
+            prev_details = json_loads(existing["details_json"], {})
+            if prev_details.get("origin") == "simulated":
+                prev_details["origin"] = origin
+                conn.execute(
+                    "UPDATE entity_states SET details_json = ?, updated_at = ? WHERE entity_key = ?",
+                    (json.dumps(prev_details), now, key),
+                )
 
 
 def _find_correlatable_incident(
@@ -516,7 +531,8 @@ def analyze_and_ingest(
         ),
     )
 
-    _register_entity_states(conn, det["category"], entities)
+    entity_origin = "simulated" if _is_simulated_scenario(scenario_id) else ("endpoint" if (scenario_id or "").startswith("ENDPOINT-") else "manual")
+    _register_entity_states(conn, det["category"], entities, origin=entity_origin)
     record_audit(
         conn,
         "DetectionEngine",

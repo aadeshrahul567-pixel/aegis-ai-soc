@@ -259,7 +259,7 @@ def pull_and_ingest_splunk(
             conn=conn,
             source=f"splunk:{ev['source']}",
             raw_log=ev["raw_log"],
-            scenario_id="SPLUNK-SIEM-PULL",
+            scenario_id="SPLUNK-LIVE-PULL" if used_mode == "live" else "SPLUNK-SIM-PULL",
             auto_correlate=True,
             auto_soar=False,
             tenant_id=tenant_id,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -37,13 +38,66 @@ from app.models import (
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def _purge_simulated_data(conn: sqlite3.Connection) -> dict[str, int]:
+    sim_filter = (
+        "scenario_id LIKE 'SCN-%' OR scenario_id IN "
+        "('SPLUNK-SIEM-PULL', 'SPLUNK-SIM-PULL', 'MS-SENTINEL-PULL', 'MS-SENTINEL-SIM-PULL')"
+    )
+    alerts_del = conn.execute(f"DELETE FROM alerts WHERE {sim_filter}").rowcount
+    inc_del = conn.execute(f"DELETE FROM incidents WHERE {sim_filter}").rowcount
+    conn.execute("DELETE FROM incident_alerts WHERE incident_id NOT IN (SELECT id FROM incidents) OR alert_id NOT IN (SELECT id FROM alerts)")
+    conn.execute("DELETE FROM playbook_runs WHERE incident_id IS NOT NULL AND incident_id NOT IN (SELECT id FROM incidents)")
+
+    agents = conn.execute("SELECT agent_id, hostname, os_type, status, last_seen FROM endpoint_agents").fetchall()
+    agent_hosts = {a["hostname"] for a in agents}
+    real_alerts = conn.execute("SELECT hostname, src_ip, entities_json FROM alerts").fetchall()
+    real_refs: set[str] = set(agent_hosts)
+    for ra in real_alerts:
+        if ra["hostname"]:
+            real_refs.add(ra["hostname"])
+        if ra["src_ip"]:
+            real_refs.add(ra["src_ip"])
+        ents = json_loads(ra["entities_json"], {})
+        for bucket in ("users", "hosts", "ips", "public_ips", "domains", "packages", "iam_roles", "assets"):
+            for v in ents.get(bucket, []):
+                real_refs.add(str(v))
+
+    ent_rows = conn.execute("SELECT entity_key, display_name, details_json FROM entity_states").fetchall()
+    ent_del = 0
+    for er in ent_rows:
+        details = json_loads(er["details_json"], {})
+        is_sim = details.get("origin") == "simulated"
+        is_real_agent_host = er["entity_key"].startswith("host:") and er["display_name"] in agent_hosts
+        if not is_real_agent_host and (is_sim or er["display_name"] not in real_refs):
+            conn.execute("DELETE FROM entity_states WHERE entity_key = ?", (er["entity_key"],))
+            ent_del += 1
+
+    now = utc_now()
+    for ag in agents:
+        host_key = f"host:{ag['hostname']}"
+        conn.execute(
+            """
+            INSERT INTO entity_states (entity_key, entity_type, display_name, status, details_json, updated_at)
+            VALUES (?, 'host', ?, ?, ?, ?)
+            ON CONFLICT(entity_key) DO UPDATE SET
+                status = excluded.status,
+                details_json = excluded.details_json,
+                updated_at = excluded.updated_at
+            """,
+            (host_key, ag["hostname"], ag["status"], json.dumps({"category": "endpoint", "origin": "endpoint", "agent_id": ag["agent_id"]}), ag["last_seen"] or now),
+        )
+    return {"alerts_removed": alerts_del, "incidents_removed": inc_del, "entities_removed": ent_del, "manual_agents_kept": len(agents)}
+
+
 def bootstrap_platform() -> None:
     init_db()
     with get_conn() as conn:
         threat_intel.seed_threat_intel(conn)
         soar.seed_playbooks(conn)
-        if os.environ.get("AEGIS_SKIP_DEMO_SEED") != "1":
+        if os.environ.get("AEGIS_SEED_DEMO") == "1":
             scenarios.seed_initial_demo_scenario(conn)
+        else:
+            _purge_simulated_data(conn)
 
 
 @asynccontextmanager
@@ -110,6 +164,7 @@ def get_dashboard(tenant_id: Annotated[str, Query()] = "") -> dict[str, Any]:
         ioc_total = conn.execute("SELECT COUNT(*) AS c FROM iocs").fetchone()["c"]
         playbooks_enabled = conn.execute("SELECT COUNT(*) AS c FROM playbooks WHERE enabled = 1").fetchone()["c"]
         rules_enabled = conn.execute("SELECT COUNT(*) AS c FROM detection_rules WHERE enabled = 1").fetchone()["c"]
+        endpoint_agents_count = conn.execute("SELECT COUNT(*) AS c FROM endpoint_agents").fetchone()["c"]
         containment_rate = round((contained_incidents / len(incidents)) * 100) if incidents else 100
         mttr_minutes = 14 if contained_incidents else 28
         timeline_series = [
@@ -141,6 +196,7 @@ def get_dashboard(tenant_id: Annotated[str, Query()] = "") -> dict[str, Any]:
                 "ioc_total": ioc_total,
                 "playbooks_enabled": playbooks_enabled,
                 "rules_enabled": rules_enabled,
+                "endpoint_agents_count": endpoint_agents_count,
                 "contained_entities": contained_entities,
                 "avg_risk_score": round(risk_sum / len(alerts)) if alerts else 0,
                 "avg_ml_score": round(ml_sum / len(alerts)) if alerts else 0,
@@ -652,12 +708,15 @@ def toggle_detection_rule(rule_id: str, req: DetectionRuleToggleRequest) -> dict
 
 
 @app.get("/api/assets")
-def list_assets() -> list[dict[str, Any]]:
+def list_assets(include_simulated: Annotated[bool, Query()] = False) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM entity_states ORDER BY updated_at DESC").fetchall()
         alerts = conn.execute("SELECT hostname, src_ip, entities_json, risk_score FROM alerts").fetchall()
         assets_out = []
         for r in rows:
+            details = json_loads(r["details_json"], {})
+            if not include_simulated and details.get("origin") == "simulated":
+                continue
             dname = r["display_name"]
             rel_scores = [
                 a["risk_score"]
@@ -672,7 +731,7 @@ def list_assets() -> list[dict[str, Any]]:
                     "status": r["status"],
                     "alert_count": len(rel_scores),
                     "peak_risk": max(rel_scores) if rel_scores else 0,
-                    "details": json_loads(r["details_json"], {}),
+                    "details": details,
                     "updated_at": r["updated_at"],
                 }
             )
@@ -1039,6 +1098,19 @@ def receive_endpoint_telemetry(batch: EndpointTelemetryBatch) -> dict[str, Any]:
             (agent_id, batch.hostname, batch.os_type, batch.ip_address, batch.agent_version, batch.tenant_id, new_cnt, cur_status, now, new_cnt, cur_status),
         )
 
+        host_key = f"host:{batch.hostname}"
+        conn.execute(
+            """
+            INSERT INTO entity_states (entity_key, entity_type, display_name, status, details_json, updated_at)
+            VALUES (?, 'host', ?, ?, ?, ?)
+            ON CONFLICT(entity_key) DO UPDATE SET
+                status = excluded.status,
+                details_json = excluded.details_json,
+                updated_at = excluded.updated_at
+            """,
+            (host_key, batch.hostname, cur_status, json.dumps({"category": "endpoint", "origin": "endpoint", "agent_id": agent_id}), now),
+        )
+
         ingested = []
         incident_ids = set()
         for ev in batch.events:
@@ -1107,6 +1179,18 @@ def manage_endpoint_agent(agent_id: str, req: AgentActionRequest) -> dict[str, A
         return {"agent_id": agent_id, "hostname": row["hostname"], "status": new_status, "action": req.action, "updated_at": now}
 
 
+@app.delete("/api/collectors/agents/{agent_id}")
+def delete_endpoint_agent(agent_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM endpoint_agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Endpoint agent not found")
+        conn.execute("DELETE FROM endpoint_agents WHERE agent_id = ?", (agent_id,))
+        conn.execute("DELETE FROM entity_states WHERE entity_key = ?", (f"host:{row['hostname']}",))
+        record_audit(conn, "SOC Admin", "DEVICE_REMOVED", agent_id, f"host={row['hostname']}")
+        return {"status": "deleted", "agent_id": agent_id, "hostname": row["hostname"]}
+
+
 @app.get("/api/collectors/scripts/{kind}")
 def get_collector_script(kind: str) -> PlainTextResponse:
     collectors_dir = Path(__file__).resolve().parent.parent / "collectors"
@@ -1121,8 +1205,16 @@ def get_collector_script(kind: str) -> PlainTextResponse:
     return PlainTextResponse(p.read_text(encoding="utf-8"), media_type="text/plain")
 
 
+@app.post("/api/system/purge-simulated")
+def purge_simulated_data() -> dict[str, Any]:
+    with get_conn() as conn:
+        stats = _purge_simulated_data(conn)
+        record_audit(conn, "SOC Admin", "SIMULATED_DATA_PURGED", "system", json.dumps(stats))
+        return {"status": "purged", **stats}
+
+
 @app.post("/api/system/reset-demo")
-def reset_demo(seed_default: bool = Query(default=True)) -> dict[str, Any]:
+def reset_demo(seed_default: bool = Query(default=False)) -> dict[str, Any]:
     with get_conn() as conn:
         conn.executescript(
             """

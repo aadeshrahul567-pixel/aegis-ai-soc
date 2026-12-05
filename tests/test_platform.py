@@ -320,3 +320,44 @@ def test_real_endpoint_collectors_splunk_webhook_and_microsoft_sentinel(soc_env)
         tenant_id="acme-corp",
     )
     assert ms_wh["severity"] in ("high", "critical")
+
+
+def test_purge_simulated_preserves_manual_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "clean_boot.db"
+    monkeypatch.setenv("AEGIS_DB_PATH", str(db_file))
+    monkeypatch.delenv("AEGIS_SEED_DEMO", raising=False)
+    main.bootstrap_platform()
+
+    # Boot should start clean with zero seeded simulated alerts or endpoints
+    assert main.get_dashboard()["kpis"]["total_alerts"] == 0
+    assert main.list_assets() == []
+
+    # Enroll manual endpoint with heartbeat
+    main.receive_endpoint_telemetry(
+        EndpointTelemetryBatch(
+            hostname="MY-REAL-LINUX",
+            os_type="Linux",
+            ip_address="192.168.1.50",
+            tenant_id="acme-corp",
+            events=[{"source": "endpoint:heartbeat", "event_type": "agent_heartbeat", "message": "heartbeat"}],
+        )
+    )
+    assert any(a["display_name"] == "MY-REAL-LINUX" for a in main.list_assets())
+
+    # Simulate an attack scenario -> simulated hosts must NOT pollute default assets list
+    main.run_scenario(ScenarioRunRequest(scenario_id="SCN-ENDPOINT-RANSOM"))
+    asset_names = {a["display_name"] for a in main.list_assets()}
+    assert "MY-REAL-LINUX" in asset_names
+    assert "WS-FIN-042" not in asset_names
+    assert "FIN-FS01" not in asset_names
+
+    # Purge simulated data -> simulated alerts/incidents removed, manual endpoint preserved
+    purged = main.purge_simulated_data()
+    assert purged["alerts_removed"] == 4
+    assert purged["manual_agents_kept"] == 1
+    assert any(a["hostname"] == "MY-REAL-LINUX" for a in main.list_endpoint_agents())
+
+    # Manual agent removal also works cleanly
+    deleted = main.delete_endpoint_agent("AGT-LINUX-MY-REAL-LINUX")
+    assert deleted["status"] == "deleted"
+    assert main.list_endpoint_agents() == []

@@ -210,7 +210,7 @@ def pull_and_ingest_sentinel(
             conn=conn,
             source=ev["source"],
             raw_log=ev["raw_log"],
-            scenario_id="MS-SENTINEL-PULL",
+            scenario_id="MS-SENTINEL-LIVE-PULL" if used_mode == "live" else "MS-SENTINEL-SIM-PULL",
             auto_correlate=True,
             auto_soar=False,
             tenant_id=tenant_id,
