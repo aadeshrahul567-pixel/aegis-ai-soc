@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AegisAI SOC — Enterprise Security Operations & Threat Intelligence</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ENTERPRISE NAVIGATION RAIL -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <div class="brand-logo">A</div>
+          <div>
+            <div class="brand-title">AegisAI SOC</div>
+            <div class="brand-sub">Enterprise SecOps</div>
+          </div>
+        </div>
+
+        <div class="nav-section-label">Operations</div>
+        <div class="nav-list">
+          <button class="tab-btn active" data-tab="overview">
+            <span>Command Center</span>
+            <span class="nav-badge alert-hot" id="nav-badge-open">0</span>
+          </button>
+          <button class="tab-btn" data-tab="investigate">
+            <span>Investigation &amp; Copilot</span>
+            <span class="nav-badge" id="nav-badge-inc">0</span>
+          </button>
+        </div>
+
+        <div class="nav-section-label">Intelligence &amp; Response</div>
+        <div class="nav-list">
+          <button class="tab-btn" data-tab="intel">
+            <span>Threat Intel &amp; MITRE</span>
+            <span class="nav-badge" id="nav-badge-ioc">0</span>
+          </button>
+          <button class="tab-btn" data-tab="soar">
+            <span>SOAR Playbooks &amp; Audit</span>
+            <span class="nav-badge" id="nav-badge-pb">4</span>
+          </button>
+        </div>
+
+        <div class="nav-section-label">Platform</div>
+        <div class="nav-list">
+          <button class="tab-btn" data-tab="settings">
+            <span>AI Engine &amp; Ingestion</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="shift-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:11.5px;">SOC Shift Posture</strong>
+            <span class="status-pill st-contained">ONLINE</span>
+          </div>
+          <div class="muted" style="margin-top:4px;" id="sidebar-posture-text">Monitoring 4 enterprise domains</div>
+        </div>
+        <button class="btn btn-sm" id="btn-reset-demo" style="width:100%;">Reset Demo Telemetry</button>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="main-col">
+      <header class="topbar">
+        <button class="cmd-trigger" id="btn-open-cmd" type="button">
+          <span>Search incidents, IOCs, playbooks, scenarios...</span>
+          <span class="kbd">Ctrl+K</span>
+        </button>
+        <div class="topbar-right">
+          <span class="pill"><span class="dot"></span> Telemetry Live</span>
+          <span class="pill" id="llm-pill">AI: local_fallback</span>
+          <button class="btn btn-sm" id="btn-auto-refresh" type="button">Auto-Refresh: OFF</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <!-- TAB 1: COMMAND CENTER -->
+        <section id="tab-overview" class="tab-panel active">
+          <div class="kpi-grid" id="kpi-grid"></div>
+
+          <div class="grid-analytics">
+            <div class="card">
+              <div class="card-title">
+                <span>Telemetry Risk Velocity &amp; Alert Timeline</span>
+                <span class="muted">Last 24 ingested events</span>
+              </div>
+              <div id="svg-risk-chart" style="min-height:175px;"></div>
+            </div>
+            <div class="card">
+              <div class="card-title">
+                <span>Severity Gauge &amp; Attack Surface Breakdown</span>
+                <span class="muted" id="severity-summary-label"></span>
+              </div>
+              <div style="display:grid;grid-template-columns:130px 1fr;gap:14px;align-items:center;">
+                <div id="svg-severity-donut"></div>
+                <div id="category-bars"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-header">
+            <div class="section-title">Real-World Enterprise Attack Scenario Simulator</div>
+            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+              <input type="checkbox" id="chk-auto-soar" style="width:auto;" />
+              <span>Auto-Trigger SOAR Containment on Final Stage</span>
+            </label>
+          </div>
+          <div class="grid-even" id="scenario-grid"></div>
+          <div id="replay-stream-box" class="code-block" style="margin-top:10px;display:none;"></div>
+
+          <div class="grid-2" style="margin-top:16px;">
+            <div class="card">
+              <div class="section-header" style="margin:0 0 10px;">
+                <div class="card-title" style="margin:0;">Correlated Security Incidents</div>
+                <div class="filter-bar">
+                  <input id="inc-filter-q" placeholder="Filter incidents..." />
+                  <select id="inc-filter-sev">
+                    <option value="">All Severities</option>
+                    <option value="critical">Critical</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                  </select>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Incident</th>
+                      <th>Severity</th>
+                      <th>Risk</th>
+                      <th>Status</th>
+                      <th>MITRE Chain</th>
+                    </tr>
+                  </thead>
+                  <tbody id="overview-incidents-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>Enterprise Asset &amp; Identity Posture</span>
+                <span class="muted">Updated by SOAR</span>
+              </div>
+              <div class="table-wrap" style="max-height:330px;overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Entity</th>
+                      <th>Type</th>
+                      <th>State</th>
+                    </tr>
+                  </thead>
+                  <tbody id="entity-states-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px;">
+            <div class="section-header" style="margin:0 0 10px;">
+              <div class="card-title" style="margin:0;">Live Telemetry Alert Stream</div>
+              <span class="muted">Real-time normalized detections</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Alert ID</th>
+                    <th>Title</th>
+                    <th>Source</th>
+                    <th>Category</th>
+                    <th>Severity</th>
+                    <th>Risk</th>
+                    <th>MITRE</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="overview-alerts-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: INCIDENT INVESTIGATION & AI COPILOT -->
+        <section id="tab-investigate" class="tab-panel">
+          <div class="section-header">
+            <div class="section-title">Incident Investigation Workbench</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="inv-incident-select" style="min-width:300px;width:auto;"></select>
+              <button class="btn btn-primary btn-sm" id="btn-run-ai-brief">Run AI Deep Analysis</button>
+              <button class="btn btn-sm" id="btn-export-report">Export Forensics JSON</button>
+            </div>
+          </div>
+
+          <div class="split-workbench">
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <div class="card-title" id="inv-title">Select an incident</div>
+                    <div class="muted" id="inv-meta"></div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm" id="btn-mark-investigating">Mark Investigating</button>
+                    <button class="btn btn-success btn-sm" id="btn-mark-resolved">Resolve Incident</button>
+                  </div>
+                </div>
+
+                <h4 style="margin:14px 0 8px;font-size:12.5px;">Attack Topology &amp; Blast Radius Graph</h4>
+                <div class="graph-box" id="inv-attack-graph"></div>
+
+                <h4 style="margin:14px 0 8px;font-size:12.5px;">Correlated Attack Timeline</h4>
+                <div id="inv-timeline"></div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div class="card-title" style="margin:0;">AI Investigation Brief</div>
+                  <span class="muted mono" id="inv-ai-provider"></span>
+                </div>
+                <div id="inv-ai-brief" style="margin-top:10px;"></div>
+                <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;" id="inv-soar-actions"></div>
+                <div id="inv-soar-output" style="margin-top:10px;"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">Extracted Entities JSON</div>
+                <div id="inv-entities" class="code-block" style="max-height:170px;"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">AI SOC Copilot</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                  <button class="btn btn-sm copilot-prompt" data-q="What is the blast radius and impacted assets?">Blast Radius?</button>
+                  <button class="btn btn-sm copilot-prompt" data-q="Explain the MITRE ATT&CK chain and root cause.">Explain MITRE Chain</button>
+                  <button class="btn btn-sm copilot-prompt" data-q="Give me immediate containment steps and CLI commands.">Containment CLI</button>
+                </div>
+                <div class="chat-box" id="copilot-chat"></div>
+                <div style="display:flex;gap:8px;margin-top:10px;">
+                  <input id="copilot-input" placeholder="Ask AegisAI about this incident, IOCs, or remediation..." />
+                  <button class="btn btn-primary" id="btn-copilot-send">Ask AI</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: THREAT INTEL & MITRE ATT&CK -->
+        <section id="tab-intel" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">IOC Extractor &amp; Threat Intel Enricher</div>
+              <div class="muted" style="margin-bottom:8px;">Paste an IP, domain, SHA256 hash, package@version, or raw security log to extract &amp; score indicators.</div>
+              <textarea id="enrich-input" rows="4" placeholder="e.g. Connection from 185.220.101.47 to cdn-telemetry-sync.xyz using auth-helper-utils@2.4.1"></textarea>
+              <div style="margin-top:8px;display:flex;gap:8px;">
+                <button class="btn btn-primary" id="btn-enrich">Extract &amp; Enrich IOCs</button>
+              </div>
+              <div id="enrich-results" style="margin-top:12px;"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">Submit Custom Threat Indicator (IOC)</div>
+              <div class="form-row">
+                <div>
+                  <label>Indicator</label>
+                  <input id="new-ioc-val" placeholder="e.g. 203.0.113.99 or evil-c2.top" />
+                </div>
+                <div>
+                  <label>Type</label>
+                  <select id="new-ioc-type">
+                    <option value="ip">IP Address</option>
+                    <option value="domain">Domain</option>
+                    <option value="sha256">SHA256</option>
+                    <option value="package">Package</option>
+                    <option value="email">Email</option>
+                    <option value="url">URL</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Threat Level</label>
+                  <select id="new-ioc-sev">
+                    <option value="critical">Critical</option>
+                    <option value="high" selected>High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div>
+                  <label>Tags (comma-separated)</label>
+                  <input id="new-ioc-tags" placeholder="c2, phishing, apt" />
+                </div>
+                <div>
+                  <label>MITRE Techniques (comma-separated)</label>
+                  <input id="new-ioc-mitre" placeholder="T1071.001, T1059.001" />
+                </div>
+              </div>
+              <div>
+                <label>Description</label>
+                <input id="new-ioc-desc" placeholder="Context from internal threat hunt or partner ISAC..." />
+              </div>
+              <button class="btn btn-primary" id="btn-add-ioc" style="margin-top:10px;">Add IOC to Threat Feed</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="section-header" style="margin:0 0 10px;">
+              <div class="card-title" style="margin:0;">Active Threat Intelligence IOC Repository</div>
+              <div class="filter-bar">
+                <input id="ioc-search" placeholder="Search IOCs, tags, or feeds..." />
+                <select id="ioc-type-filter">
+                  <option value="">All Types</option>
+                  <option value="ip">IP</option>
+                  <option value="domain">Domain</option>
+                  <option value="sha256">SHA256</option>
+                  <option value="package">Package</option>
+                  <option value="email">Email</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Indicator</th>
+                    <th>Type</th>
+                    <th>Threat Level</th>
+                    <th>Confidence</th>
+                    <th>Feed</th>
+                    <th>MITRE</th>
+                    <th>Hits</th>
+                    <th>Description</th>
+                  </tr>
+                </thead>
+                <tbody id="ioc-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-title">MITRE ATT&amp;CK Enterprise Detection Coverage Heatmap</div>
+            <div class="muted" style="margin-bottom:12px;">Techniques dynamically highlighted based on live correlated detections</div>
+            <div class="mitre-grid" id="mitre-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: SOAR PLAYBOOKS & AUDIT -->
+        <section id="tab-soar" class="tab-panel">
+          <div class="section-header">
+            <div class="section-title">Automated SOAR Containment Playbooks</div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:280px;">
+              <span class="muted">Target Incident:</span>
+              <select id="soar-target-incident"></select>
+            </div>
+          </div>
+          <div class="grid-even" id="playbooks-grid"></div>
+
+          <div class="grid-2" style="margin-top:18px;">
+            <div class="card">
+              <div class="card-title">Playbook Execution History</div>
+              <div id="playbook-runs-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-title">Immutable SOC Audit Trail</div>
+              <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Actor</th>
+                      <th>Action</th>
+                      <th>Target</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 5: AI SETTINGS & LOG INGESTION -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Pluggable AI Engine Configuration</div>
+              <div class="muted" style="margin-bottom:12px;">
+                Switch between the built-in zero-dependency Deterministic AI Analyst or connect Gemini, OpenAI, or local Ollama.
+                If a remote provider is unreachable, AegisAI automatically falls back to the local analyst.
+              </div>
+              <div class="form-row">
+                <div>
+                  <label>AI Provider</label>
+                  <select id="llm-provider">
+                    <option value="local_fallback">Built-in Local AI Analyst (Fallback)</option>
+                    <option value="gemini">Google Gemini API</option>
+                    <option value="openai">OpenAI / Compatible API</option>
+                    <option value="ollama">Local Ollama Server</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Model Name</label>
+                  <input id="llm-model" placeholder="e.g. gemini-2.5-flash / gpt-4o-mini / llama3.1:8b" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div>
+                  <label>Endpoint URL (optional for Gemini/OpenAI)</label>
+                  <input id="llm-endpoint" placeholder="https://..." />
+                </div>
+                <div>
+                  <label>API Key (leave blank to keep existing or use env var)</label>
+                  <input id="llm-key" type="password" placeholder="••••••••" />
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;margin-top:8px;">
+                <button class="btn btn-primary" id="btn-save-llm">Save AI Configuration</button>
+                <span class="muted" id="llm-status-msg"></span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">Live Security Log Ingestion Sandbox</div>
+              <div class="muted" style="margin-bottom:8px;">Submit raw JSON or syslog telemetry to run the real-time detection, IOC matching, MITRE mapping, and correlation pipeline.</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+                <button class="btn btn-sm preset-log" data-preset="okta">Preset: Okta Impossible Travel</button>
+                <button class="btn btn-sm preset-log" data-preset="edr">Preset: EDR Ransomware</button>
+                <button class="btn btn-sm preset-log" data-preset="cloud">Preset: AWS S3 Exfil</button>
+              </div>
+              <div class="form-row">
+                <div>
+                  <label>Telemetry Source</label>
+                  <input id="ingest-source" value="crowdstrike" />
+                </div>
+                <div>
+                  <label>Optional Scenario Tag</label>
+                  <input id="ingest-scenario" placeholder="custom-hunt" />
+                </div>
+              </div>
+              <label>Raw Event Payload (JSON or Text)</label>
+              <textarea id="ingest-payload" rows="7"></textarea>
+              <button class="btn btn-primary" id="btn-ingest-log" style="margin-top:10px;">Ingest &amp; Analyze Event</button>
+              <div id="ingest-result" style="margin-top:10px;"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- COMMAND PALETTE MODAL -->
+  <div class="modal-backdrop" id="cmd-modal-backdrop">
+    <div class="cmd-modal">
+      <input class="cmd-input" id="cmd-search-input" placeholder="Type to jump to Incidents, Scenarios, Playbooks, or Tabs..." />
+      <div class="cmd-results" id="cmd-results"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
