@@ -59,6 +59,11 @@ def init_db() -> None:
                 ml_anomaly_score INTEGER NOT NULL DEFAULT 0,
                 ml_factors_json TEXT NOT NULL DEFAULT '[]',
                 prompt_injection_flagged INTEGER NOT NULL DEFAULT 0,
+                src_ip TEXT NOT NULL DEFAULT '',
+                dst_ip TEXT NOT NULL DEFAULT '',
+                hostname TEXT NOT NULL DEFAULT '',
+                rule_name TEXT NOT NULL DEFAULT 'SentinelAI Behavioral Rule',
+                assigned_analyst TEXT NOT NULL DEFAULT 'Unassigned',
                 status TEXT NOT NULL DEFAULT 'open',
                 scenario_id TEXT,
                 raw_log_json TEXT NOT NULL,
@@ -80,7 +85,9 @@ def init_db() -> None:
                 severity TEXT NOT NULL,
                 risk_score INTEGER NOT NULL,
                 ml_peak_score INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'open',
+                status TEXT NOT NULL DEFAULT 'new',
+                owner TEXT NOT NULL DEFAULT 'Tier-3 SOC Lead',
+                analyst_notes_json TEXT NOT NULL DEFAULT '[]',
                 scenario_id TEXT,
                 entities_json TEXT NOT NULL,
                 mitre_chain_json TEXT NOT NULL,
@@ -108,6 +115,18 @@ def init_db() -> None:
                 description TEXT NOT NULL,
                 first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS detection_rules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                spl_query TEXT NOT NULL,
+                mitre_techniques_json TEXT NOT NULL,
+                description TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
                 hit_count INTEGER NOT NULL DEFAULT 0
             );
 
@@ -180,12 +199,18 @@ def init_db() -> None:
         _ensure_column(conn, "alerts", "ml_anomaly_score", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "alerts", "ml_factors_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "alerts", "prompt_injection_flagged", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "alerts", "src_ip", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "alerts", "dst_ip", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "alerts", "hostname", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "alerts", "rule_name", "TEXT NOT NULL DEFAULT 'SentinelAI Behavioral Rule'")
+        _ensure_column(conn, "alerts", "assigned_analyst", "TEXT NOT NULL DEFAULT 'Unassigned'")
         _ensure_column(conn, "incidents", "tenant_id", "TEXT NOT NULL DEFAULT 'acme-corp'")
         _ensure_column(conn, "incidents", "ml_peak_score", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "incidents", "owner", "TEXT NOT NULL DEFAULT 'Tier-3 SOC Lead'")
+        _ensure_column(conn, "incidents", "analyst_notes_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "playbook_runs", "approval_status", "TEXT NOT NULL DEFAULT 'approved'")
         _ensure_column(conn, "playbook_runs", "approved_by", "TEXT NOT NULL DEFAULT 'SOC Analyst'")
 
-        # Ensure default LLM config exists
         row = conn.execute("SELECT id FROM llm_config WHERE id = 1").fetchone()
         if not row:
             conn.execute(
@@ -196,7 +221,6 @@ def init_db() -> None:
                 (utc_now(),),
             )
 
-        # Ensure default Splunk config exists
         srow = conn.execute("SELECT id FROM splunk_config WHERE id = 1").fetchone()
         if not srow:
             conn.execute(
@@ -214,6 +238,97 @@ def init_db() -> None:
                 )
                 """,
                 (utc_now(),),
+            )
+
+        seed_detection_rules(conn)
+
+
+SEED_DETECTION_RULES: list[dict[str, Any]] = [
+    {
+        "id": "RULE-SPL-001",
+        "name": "High-Velocity Credential Stuffing / Brute Force",
+        "category": "identity",
+        "severity": "high",
+        "spl_query": 'index=security (sourcetype="WinEventLog:Security" EventCode=4625 OR sourcetype="okta:im2") | stats count by user, src_ip | where count >= 20',
+        "mitre_techniques": ["T1110.004"],
+        "description": "Detects 20+ failed logins within a short window across Windows Security or Okta IdP telemetry.",
+    },
+    {
+        "id": "RULE-SPL-002",
+        "name": "Impossible Travel & MFA Fatigue Bypass",
+        "category": "identity",
+        "severity": "critical",
+        "spl_query": 'index=security (EventCode=4624 OR event_type="user.session.start") geo_distance_km>2000 travel_minutes<60',
+        "mitre_techniques": ["T1078", "T1621"],
+        "description": "Flags successful authentication from geographically distant IP after rapid MFA push bursts.",
+    },
+    {
+        "id": "RULE-SPL-003",
+        "name": "Office-Spawned Encoded PowerShell Execution",
+        "category": "endpoint",
+        "severity": "critical",
+        "spl_query": 'index=endpoint sourcetype="WinEventLog:Security" EventCode=4688 ParentImage="*winword.exe" CommandLine="*-enc*"',
+        "mitre_techniques": ["T1566.001", "T1059.001"],
+        "description": "Detects obfuscated PowerShell payloads launched from Microsoft Office parent processes.",
+    },
+    {
+        "id": "RULE-SPL-004",
+        "name": "LSASS Process Memory Access (Credential Dumping)",
+        "category": "endpoint",
+        "severity": "critical",
+        "spl_query": 'index=endpoint (EventCode=10 TargetImage="*lsass.exe" OR process="*procdump*")',
+        "mitre_techniques": ["T1003.001"],
+        "description": "Detects credential dumping tools accessing lsass.exe memory space.",
+    },
+    {
+        "id": "RULE-SPL-005",
+        "name": "Shadow Copy Deletion (Ransomware Staging)",
+        "category": "endpoint",
+        "severity": "critical",
+        "spl_query": 'index=endpoint (CommandLine="*vssadmin*delete*shadows*" OR EventCode=4663)',
+        "mitre_techniques": ["T1490", "T1486"],
+        "description": "Identifies Volume Shadow Copy deletion and unauthorized FIM modifications ahead of encryption.",
+    },
+    {
+        "id": "RULE-SPL-006",
+        "name": "AWS IAM Policy Escalation & Cross-Role Pivot",
+        "category": "cloud",
+        "severity": "critical",
+        "spl_query": 'index=cloud sourcetype="aws:cloudtrail" (eventName=AttachUserPolicy OR eventName=CreatePolicyVersion OR eventName=AssumeRole)',
+        "mitre_techniques": ["T1098.001", "T1484"],
+        "description": "Detects attachment of AdministratorAccess or anomalous cross-account role assumptions.",
+    },
+    {
+        "id": "RULE-SPL-007",
+        "name": "Bulk Cloud Storage Exfiltration (S3 GetObject)",
+        "category": "cloud",
+        "severity": "high",
+        "spl_query": 'index=cloud sourcetype="aws:cloudtrail" eventName=GetObject | stats count by iam_user, s3_bucket | where count > 50',
+        "mitre_techniques": ["T1530"],
+        "description": "Alerts on abnormal bulk object downloads from sensitive production S3 buckets.",
+    },
+    {
+        "id": "RULE-SPL-008",
+        "name": "Supply-Chain Postinstall & Low-Jitter C2 Beaconing",
+        "category": "network_appsec",
+        "severity": "critical",
+        "spl_query": 'index=network OR index=appsec (sourcetype="stream:dns" beacon_jitter_pct<10 OR event_type="package_postinstall_exec")',
+        "mitre_techniques": ["T1195.002", "T1071.001", "T1041"],
+        "description": "Detects trojanized package post-install scripts, .env secret harvesting, and low-jitter C2 beacons.",
+    },
+]
+
+
+def seed_detection_rules(conn: sqlite3.Connection) -> None:
+    for r in SEED_DETECTION_RULES:
+        existing = conn.execute("SELECT id FROM detection_rules WHERE id = ?", (r["id"],)).fetchone()
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO detection_rules (id, name, category, severity, spl_query, mitre_techniques_json, description, enabled, hit_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)
+                """,
+                (r["id"], r["name"], r["category"], r["severity"], r["spl_query"], json.dumps(r["mitre_techniques"]), r["description"]),
             )
 
 

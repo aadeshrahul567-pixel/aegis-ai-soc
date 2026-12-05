@@ -34,7 +34,12 @@ def test_health_ui_and_routes_registered(soc_env):
 
     ui_resp = soc_env.serve_ui()
     ui_html = Path(ui_resp.path).read_text(encoding="utf-8")
-    assert "SentinelAI SOC" in ui_html
+    assert "SentinelAI" in ui_html
+    for nav_page in (
+        "overview", "alerts", "incidents", "investigation", "intel", "rules",
+        "mitre", "playbooks", "assets", "integrations", "reports", "settings",
+    ):
+        assert f'data-page="{nav_page}"' in ui_html
 
     route_paths = {r.path for r in soc_env.app.routes}
     for expected in (
@@ -45,12 +50,20 @@ def test_health_ui_and_routes_registered(soc_env):
         "/api/events",
         "/api/alerts",
         "/api/incidents",
+        "/api/investigations",
         "/api/ai/investigate",
         "/api/investigate/{incident_id}",
         "/api/ai/chat",
         "/api/iocs",
+        "/api/threat-intelligence",
         "/api/iocs/enrich",
+        "/api/detection-rules",
         "/api/mitre",
+        "/api/mitre/techniques",
+        "/api/assets",
+        "/api/integrations/status",
+        "/api/reports",
+        "/api/reports/export",
         "/api/playbooks",
         "/api/playbooks/run",
         "/api/playbooks/{playbook_id}/approve",
@@ -216,3 +229,26 @@ def test_llm_settings_and_remote_fallback(soc_env):
 
     chat_res = soc_env.ai_chat(AIChatRequest(question="Summarize active queue"))
     assert chat_res["fallback_used"] is True
+
+
+def test_enterprise_modules_rules_assets_integrations_and_reports(soc_env):
+    rules = soc_env.list_detection_rules()
+    assert len(rules) == 8
+    toggled = soc_env.toggle_detection_rule(rules[0]["id"], soc_env.DetectionRuleToggleRequest(enabled=False))
+    assert toggled["enabled"] is False
+
+    integrations = soc_env.get_integrations_status()
+    assert len(integrations) == 8
+    assert all("token" not in str(i).lower() or "token" in i["details"].lower() for i in integrations)
+
+    assets = soc_env.list_assets()
+    assert isinstance(assets, list)
+
+    invs = soc_env.list_investigations()
+    assert isinstance(invs, list)
+
+    rpt = soc_env.get_reports()
+    assert len(rpt["report_catalog"]) == 4
+
+    csv_resp = soc_env.export_reports_csv()
+    assert "alert_id,timestamp,severity" in csv_resp.body.decode("utf-8")

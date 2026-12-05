@@ -307,14 +307,14 @@ def _find_correlatable_incident(
 ) -> sqlite3.Row | None:
     if scenario_id:
         row = conn.execute(
-            "SELECT * FROM incidents WHERE tenant_id = ? AND scenario_id = ? AND status IN ('open', 'investigating') ORDER BY updated_at DESC LIMIT 1",
+            "SELECT * FROM incidents WHERE tenant_id = ? AND scenario_id = ? AND status IN ('new', 'open', 'investigating', 'containment_pending') ORDER BY updated_at DESC LIMIT 1",
             (tenant_id, scenario_id),
         ).fetchone()
         if row:
             return row
 
     rows = conn.execute(
-        "SELECT * FROM incidents WHERE tenant_id = ? AND status IN ('open', 'investigating') AND category = ? ORDER BY updated_at DESC LIMIT 10",
+        "SELECT * FROM incidents WHERE tenant_id = ? AND status IN ('new', 'open', 'investigating', 'containment_pending') AND category = ? ORDER BY updated_at DESC LIMIT 10",
         (tenant_id, category),
     ).fetchall()
     cur_keys = set(entities.get("users", []) + entities.get("hosts", []) + entities.get("iam_roles", []) + entities.get("packages", []))
@@ -410,6 +410,21 @@ def analyze_and_ingest(
     det["risk_score"] = blended_score
     det["severity"] = score_to_severity(blended_score)
 
+    src_ip = str(log_obj.get("src_ip") or (entities.get("public_ips") or entities.get("ips") or [""])[0])
+    dst_ip = str(log_obj.get("dst_ip") or log_obj.get("remote_ip") or "")
+    hostname = str((entities.get("hosts") or [""])[0])
+
+    # Match enterprise detection rule & update hit_count
+    rule_name = "SentinelAI Behavioral Correlation Rule"
+    rule_rows = conn.execute("SELECT id, name, category, mitre_techniques_json FROM detection_rules WHERE enabled = 1").fetchall()
+    tech_set = set(det["techniques"])
+    for rr in rule_rows:
+        r_techs = set(json_loads(rr["mitre_techniques_json"], []))
+        if (r_techs & tech_set) or rr["category"] == det["category"]:
+            rule_name = rr["name"]
+            conn.execute("UPDATE detection_rules SET hit_count = hit_count + 1 WHERE id = ?", (rr["id"],))
+            break
+
     alert_id = f"ALT-{uuid.uuid4().hex[:8].upper()}"
     ai_triage_summary = (
         f"[{det['severity'].upper()} | Risk {det['risk_score']} | ML Anomaly {ml_score}] "
@@ -422,10 +437,11 @@ def analyze_and_ingest(
         INSERT INTO alerts (
             id, tenant_id, title, source, category, severity, risk_score,
             ml_anomaly_score, ml_factors_json, prompt_injection_flagged,
+            src_ip, dst_ip, hostname, rule_name, assigned_analyst,
             status, scenario_id, raw_log_json, entities_json, ioc_matches_json,
             mitre_tactics_json, mitre_techniques_json, detection_reasons_json,
             ai_triage_summary, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SOC Queue', 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             alert_id,
@@ -438,6 +454,10 @@ def analyze_and_ingest(
             ml_score,
             json.dumps(ml_res["ml_factors"]),
             prompt_injection_flagged,
+            src_ip,
+            dst_ip,
+            hostname,
+            rule_name,
             scenario_id,
             json.dumps(log_obj),
             json.dumps(entities),
@@ -503,9 +523,9 @@ def analyze_and_ingest(
             conn.execute(
                 """
                 INSERT INTO incidents (
-                    id, tenant_id, title, category, severity, risk_score, ml_peak_score, status, scenario_id,
+                    id, tenant_id, title, category, severity, risk_score, ml_peak_score, status, owner, scenario_id,
                     entities_json, mitre_chain_json, ai_brief_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', 'Tier-3 SOC Lead', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     incident_id,

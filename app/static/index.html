@@ -1,545 +1,535 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="obsidian">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SentinelAI — AI-Powered Security Operations &amp; Splunk Intelligence</title>
+  <title>SentinelAI – Enterprise AI-Powered Security Operations Platform</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- ENTERPRISE NAVIGATION RAIL -->
+  <div class="app-shell" id="app-shell">
+    <!-- PERSISTENT COLLAPSIBLE LEFT SIDEBAR -->
     <aside class="sidebar">
       <div>
-        <div class="brand">
-          <div class="brand-logo" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              <path d="M9 12l2 2 4-4"/>
-            </svg>
+        <div class="brand-row">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </div>
+            <div class="brand-text">
+              <div class="brand-title">SentinelAI</div>
+              <div class="brand-sub">Enterprise SecOps</div>
+            </div>
           </div>
-          <div>
-            <div class="brand-title">SentinelAI SOC</div>
-            <div class="brand-sub">Splunk + AI SecOps</div>
-          </div>
-        </div>
-
-        <div class="nav-section-label">Operations</div>
-        <div class="nav-list">
-          <button class="tab-btn active" data-tab="overview">
-            <span class="tab-btn-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-              <span>Command Center</span>
-            </span>
-            <span class="nav-badge alert-hot" id="nav-badge-open">0</span>
-          </button>
-          <button class="tab-btn" data-tab="investigate">
-            <span class="tab-btn-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
-              <span>Investigation &amp; AI</span>
-            </span>
-            <span class="nav-badge" id="nav-badge-inc">0</span>
+          <button class="collapse-btn" id="btn-collapse-sidebar" type="button" title="Toggle sidebar">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
         </div>
 
-        <div class="nav-section-label">Intelligence &amp; Response</div>
-        <div class="nav-list">
-          <button class="tab-btn" data-tab="intel">
-            <span class="tab-btn-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/><path d="M2 12h20"/></svg>
-              <span>Threat Intel &amp; MITRE</span>
-            </span>
-            <span class="nav-badge" id="nav-badge-ioc">0</span>
+        <nav class="nav-scroll">
+          <div class="nav-group">Core Operations</div>
+          <button class="nav-item active" data-page="overview">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span class="nav-text">Overview</span></span>
           </button>
-          <button class="tab-btn" data-tab="soar">
-            <span class="tab-btn-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              <span>SOAR &amp; Audit</span>
-            </span>
-            <span class="nav-badge" id="nav-badge-pb">4</span>
+          <button class="nav-item" data-page="alerts">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span class="nav-text">Security Alerts</span></span>
+            <span class="nav-count" id="nav-cnt-alerts">0</span>
           </button>
-        </div>
+          <button class="nav-item" data-page="incidents">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span class="nav-text">Incidents</span></span>
+            <span class="nav-count crit" id="nav-cnt-inc">0</span>
+          </button>
+          <button class="nav-item" data-page="investigation">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span class="nav-text">AI Investigation</span></span>
+          </button>
 
-        <div class="nav-section-label">Platform</div>
-        <div class="nav-list">
-          <button class="tab-btn" data-tab="settings">
-            <span class="tab-btn-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
-              <span>Splunk SIEM, AI &amp; Logs</span>
-            </span>
+          <div class="nav-group">Threat &amp; Detection</div>
+          <button class="nav-item" data-page="intel">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span class="nav-text">Threat Intelligence</span></span>
           </button>
-        </div>
+          <button class="nav-item" data-page="rules">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span class="nav-text">Detection Rules</span></span>
+          </button>
+          <button class="nav-item" data-page="mitre">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg><span class="nav-text">MITRE ATT&amp;CK</span></span>
+          </button>
+
+          <div class="nav-group">Response &amp; Infra</div>
+          <button class="nav-item" data-page="playbooks">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="nav-text">Response Playbooks</span></span>
+          </button>
+          <button class="nav-item" data-page="assets">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span class="nav-text">Assets &amp; Endpoints</span></span>
+          </button>
+          <button class="nav-item" data-page="integrations">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="nav-text">Integrations</span></span>
+          </button>
+
+          <div class="nav-group">Governance</div>
+          <button class="nav-item" data-page="reports">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span class="nav-text">Reports &amp; Analytics</span></span>
+          </button>
+          <button class="nav-item" data-page="settings">
+            <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg><span class="nav-text">Settings</span></span>
+          </button>
+        </nav>
       </div>
 
       <div class="sidebar-footer">
-        <div class="shift-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong style="font-size:11.5px;">SOC Shift Posture</strong>
-            <span class="status-pill st-contained">ONLINE</span>
-          </div>
-          <div class="muted" style="margin-top:4px;" id="sidebar-posture-text">Monitoring 4 enterprise domains</div>
-        </div>
-        <button class="btn btn-sm" id="btn-reset-demo" style="width:100%;">Reset Demo Telemetry</button>
+        <span class="sidebar-ver-text">SentinelAI v2.4.0</span>
+        <span class="mono" style="color:var(--success);">●</span>
       </div>
     </aside>
 
-    <!-- MAIN WORKSPACE -->
+    <!-- MAIN COLUMN -->
     <div class="main-col">
+      <!-- TOP NAVIGATION BAR -->
       <header class="topbar">
-        <button class="cmd-trigger" id="btn-open-cmd" type="button">
-          <span class="cmd-trigger-left">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-            <span>Quick jump: incidents, IOCs, scenarios...</span>
-          </span>
+        <div class="search-box" id="btn-global-search" role="button" tabindex="0">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span style="font-size:12px;">Search alerts, incidents, IOCs, rules...</span>
           <span class="kbd">Ctrl+K</span>
-        </button>
+        </div>
 
-        <div class="topbar-right">
-          <select id="tenant-select" style="width:auto;padding:5px 9px;font-size:12px;" title="Multi-Tenant Scope">
-            <option value="">All Tenants (MSSP)</option>
-            <option value="acme-corp">Tenant: acme-corp</option>
-            <option value="fin-startup-01">Tenant: fin-startup-01</option>
-            <option value="mssp-client-beta">Tenant: mssp-client-beta</option>
+        <div class="topbar-controls">
+          <select class="ctl-select" id="env-select" title="Environment / Tenant">
+            <option value="">Env: All Tenants</option>
+            <option value="acme-corp">Prod · acme-corp</option>
+            <option value="fin-startup-01">Staging · fin-startup-01</option>
+            <option value="mssp-client-beta">Lab · mssp-client-beta</option>
           </select>
-          <div class="theme-switcher" role="group" aria-label="Theme Switcher">
-            <button class="theme-opt active" data-theme-choice="obsidian" type="button">Obsidian</button>
-            <button class="theme-opt" data-theme-choice="cyber" type="button">Cyber</button>
-            <button class="theme-opt" data-theme-choice="light" type="button">Daylight</button>
+
+          <select class="ctl-select" id="timerange-select" title="Time Range">
+            <option value="15m">Last 15m</option>
+            <option value="1h">Last 1h</option>
+            <option value="24h" selected>Last 24h</option>
+            <option value="7d">Last 7d</option>
+            <option value="30d">Last 30d</option>
+          </select>
+
+          <span class="health-pill" id="sys-health-pill"><span class="health-dot"></span> Healthy</span>
+
+          <button class="icon-btn" id="btn-notifs" type="button" title="Notification Center">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span class="notif-dot" id="notif-dot"></span>
+          </button>
+
+          <div class="user-chip">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <select class="ctl-select" id="role-select" style="border:none;padding:0;background:transparent;" title="Active Role">
+              <option value="lead">Tier-3 SOC Lead</option>
+              <option value="analyst">SOC Analyst</option>
+              <option value="auditor">Read-Only Auditor</option>
+            </select>
           </div>
-          <span class="pill"><span class="dot"></span> Splunk &amp; ML Live</span>
-          <span class="pill" id="llm-pill">AI: local_fallback</span>
-          <button class="btn btn-sm" id="btn-auto-refresh" type="button">Auto-Refresh: OFF</button>
+
+          <button class="icon-btn" id="btn-shortcut-settings" type="button" title="Settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
+          </button>
         </div>
       </header>
 
-      <main class="container">
-        <!-- TAB 1: COMMAND CENTER -->
-        <section id="tab-overview" class="tab-panel active">
-          <div class="guide-banner" id="guide-banner">
-            <div class="guide-steps">
-              <strong style="color:var(--accent);">Quick SOC Workflow:</strong>
-              <span class="guide-step"><span class="guide-num">1</span> Simulate a real-world attack below</span>
-              <span class="guide-step"><span class="guide-num">2</span> Click any incident for AI Root-Cause &amp; Graph</span>
-              <span class="guide-step"><span class="guide-num">3</span> Execute SOAR Playbook to isolate &amp; contain</span>
+      <!-- WORKSPACE -->
+      <main class="workspace">
+        <!-- 1. OVERVIEW DASHBOARD -->
+        <section id="page-overview" class="page-panel active">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Security Operations Overview</h1>
+              <div class="page-sub">Real-time Splunk SIEM telemetry, ML anomaly detection &amp; incident triage <span class="badge sev-info" id="demo-data-badge">Simulated Lab Data Active</span></div>
             </div>
-            <button class="btn btn-sm" id="btn-dismiss-guide" type="button">Dismiss</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm role-write" id="btn-pull-splunk-top" type="button">Pull 10 Splunk Alerts</button>
+              <button class="btn btn-sm role-write" id="btn-run-all-scenarios" type="button">Simulate Attack Scenarios</button>
+              <button class="btn btn-sm role-write" id="btn-reset-demo" type="button">Reset Lab Data</button>
+            </div>
           </div>
 
-          <div class="kpi-grid" id="kpi-grid"></div>
+          <div class="kpi-grid" id="ov-kpi-grid"></div>
 
-          <div class="grid-analytics">
+          <div class="grid-2">
             <div class="card">
-              <div class="card-title">
-                <span>Telemetry Risk Velocity &amp; Alert Timeline</span>
-                <span class="muted">Last 24 ingested events</span>
+              <div class="card-head">
+                <h2 class="card-title">A. Security Alerts Over Time (By Severity)</h2>
+                <span class="muted" id="ov-timerange-label">Last 24h</span>
               </div>
-              <div id="svg-risk-chart" style="min-height:175px;"></div>
+              <div id="chart-alerts-line"></div>
             </div>
             <div class="card">
-              <div class="card-title">
-                <span>Severity Gauge &amp; Attack Surface Breakdown</span>
-                <span class="muted" id="severity-summary-label"></span>
+              <div class="card-head">
+                <h2 class="card-title">B. Incident Severity Distribution</h2>
+                <span class="muted" id="ov-sev-total"></span>
               </div>
               <div style="display:grid;grid-template-columns:130px 1fr;gap:14px;align-items:center;">
-                <div id="svg-severity-donut"></div>
-                <div id="category-bars"></div>
+                <div id="chart-sev-donut"></div>
+                <div id="chart-sev-legend"></div>
               </div>
             </div>
           </div>
 
-          <div class="section-header">
-            <div class="section-title">Real-World Enterprise Attack &amp; Splunk Telemetry Simulator</div>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" id="btn-splunk-quick-pull" type="button">Pull First 10 Splunk Alerts</button>
-              <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
-                <input type="checkbox" id="chk-auto-soar" style="width:auto;" />
-                <span>Auto-Trigger SOAR Containment on Final Stage</span>
-              </label>
-            </div>
-          </div>
-          <div class="grid-even" id="scenario-grid"></div>
-          <div id="replay-stream-box" class="code-block" style="margin-top:10px;display:none;"></div>
-
-          <div class="grid-2" style="margin-top:16px;">
+          <div class="grid-3">
             <div class="card">
-              <div class="section-header" style="margin:0 0 10px;">
-                <div class="card-title" style="margin:0;">Correlated Security Incidents</div>
-                <div class="filter-bar">
-                  <input id="inc-filter-q" placeholder="Filter incidents..." />
-                  <select id="inc-filter-sev">
-                    <option value="">All Severities</option>
-                    <option value="critical">Critical</option>
-                    <option value="high">High</option>
-                    <option value="medium">Medium</option>
-                  </select>
-                </div>
+              <div class="card-head">
+                <h2 class="card-title">C. Threat Detection Timeline</h2>
               </div>
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Incident</th>
-                      <th>Severity</th>
-                      <th>Risk</th>
-                      <th>Status</th>
-                      <th>MITRE Chain</th>
-                    </tr>
-                  </thead>
-                  <tbody id="overview-incidents-body"></tbody>
-                </table>
-              </div>
+              <div id="ov-timeline" style="max-height:240px;overflow-y:auto;"></div>
             </div>
-
             <div class="card">
-              <div class="card-title">
-                <span>Enterprise Asset &amp; Identity Posture</span>
-                <span class="muted">Updated by SOAR</span>
+              <div class="card-head">
+                <h2 class="card-title">D. Top Alert Sources &amp; Hosts</h2>
               </div>
-              <div class="table-wrap" style="max-height:330px;overflow-y:auto;">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Entity</th>
-                      <th>Type</th>
-                      <th>State</th>
-                    </tr>
-                  </thead>
-                  <tbody id="entity-states-body"></tbody>
-                </table>
+              <div id="ov-top-sources"></div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">F. System Health &amp; Engines</h2>
               </div>
+              <div id="ov-system-health"></div>
             </div>
           </div>
 
-          <div class="card" style="margin-top:14px;">
-            <div class="section-header" style="margin:0 0 10px;">
-              <div class="card-title" style="margin:0;">Live Telemetry Alert Stream</div>
-              <span class="muted">Real-time normalized detections</span>
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">E. MITRE ATT&amp;CK Overview</h2>
+              <button class="btn btn-sm" onclick="navigateTo('mitre')">Open Full Matrix</button>
             </div>
+            <div id="ov-mitre-summary" class="mitre-grid"></div>
+          </div>
+        </section>
+
+        <!-- 2. SECURITY ALERTS -->
+        <section id="page-alerts" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Security Alerts</h1>
+              <div class="page-sub">Normalized Splunk &amp; endpoint events with IsolationForest ML anomaly scoring</div>
+            </div>
+          </div>
+          <div class="card" style="margin-bottom:12px;">
+            <div class="form-grid" style="margin-bottom:0;">
+              <input id="al-search" placeholder="Search Alert ID, title, IP, host, rule..." />
+              <select id="al-sev">
+                <option value="">All Severities</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+              <select id="al-status">
+                <option value="">All Statuses</option>
+                <option value="open">Open</option>
+                <option value="investigating">Investigating</option>
+                <option value="contained">Contained</option>
+                <option value="resolved">Resolved</option>
+                <option value="false_positive">False Positive</option>
+              </select>
+              <input id="al-source" placeholder="Filter source (e.g. splunk, okta)..." />
+            </div>
+          </div>
+          <div class="card">
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>Alert ID</th>
-                    <th>Title</th>
-                    <th>Source</th>
-                    <th>Category</th>
+                    <th data-sort="created_at">Alert ID</th>
+                    <th data-sort="created_at">Timestamp</th>
+                    <th data-sort="severity">Severity</th>
+                    <th>Alert Name</th>
+                    <th>Source IP</th>
+                    <th>Dest IP</th>
+                    <th>Hostname</th>
+                    <th>Detection Rule</th>
+                    <th data-sort="status">Status</th>
+                    <th>Analyst</th>
+                  </tr>
+                </thead>
+                <tbody id="alerts-table-body"></tbody>
+              </table>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+              <span class="muted" id="al-page-info"></span>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" id="al-prev">Previous</button>
+                <button class="btn btn-sm" id="al-next">Next</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. INCIDENTS -->
+        <section id="page-incidents" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Incident Management</h1>
+              <div class="page-sub">Correlated multi-stage investigations across New, Investigating, Containment Pending, Contained, Resolved &amp; Closed</div>
+            </div>
+            <select class="ctl-select" id="inc-status-filter">
+              <option value="">All Lifecycle Stages</option>
+              <option value="new">New</option>
+              <option value="investigating">Investigating</option>
+              <option value="containment_pending">Containment Pending</option>
+              <option value="contained">Contained</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+          </div>
+          <div class="card" style="margin-bottom:14px;">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Incident ID</th>
+                    <th>Incident Title</th>
                     <th>Severity</th>
-                    <th>Risk</th>
-                    <th>ML Score</th>
-                    <th>MITRE</th>
+                    <th>Risk Score</th>
+                    <th>Affected Assets</th>
+                    <th>Owner</th>
+                    <th>Created</th>
                     <th>Status</th>
                   </tr>
                 </thead>
-                <tbody id="overview-alerts-body"></tbody>
+                <tbody id="incidents-table-body"></tbody>
               </table>
             </div>
           </div>
+          <div class="card" id="incident-detail-panel"></div>
         </section>
 
-        <!-- TAB 2: INCIDENT INVESTIGATION & AI COPILOT -->
-        <section id="tab-investigate" class="tab-panel">
-          <div class="section-header">
-            <div class="section-title">Incident Investigation Workbench</div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <select id="inv-incident-select" style="min-width:300px;width:auto;"></select>
-              <button class="btn btn-primary btn-sm" id="btn-run-ai-brief">Run AI Deep Analysis</button>
-              <button class="btn btn-sm" id="btn-export-report">Export Forensics JSON</button>
+        <!-- 4. AI INVESTIGATION WORKSPACE -->
+        <section id="page-investigation" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">AI Investigation Workspace</h1>
+              <div class="page-sub">Evidence-grounded RAG investigation distinguishing verified observations from unverified hypotheses</div>
             </div>
+            <select class="ctl-select" id="ai-inc-select" style="min-width:300px;"></select>
           </div>
 
-          <div class="split-workbench">
-            <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <button class="btn btn-primary btn-sm ai-act-btn" data-action="investigate">Investigate Incident</button>
+            <button class="btn btn-sm ai-act-btn" data-action="summary">Generate Summary</button>
+            <button class="btn btn-sm ai-act-btn" data-action="explain">Explain Detection</button>
+            <button class="btn btn-sm ai-act-btn" data-action="mitre">Map MITRE Techniques</button>
+            <button class="btn btn-sm" id="btn-ai-export-report">Generate Incident Report</button>
+            <button class="btn btn-sm ai-act-btn" data-action="remediate">Recommend Remediation</button>
+          </div>
+
+          <div class="ai-workspace-grid">
+            <!-- LEFT PANEL -->
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Incident &amp; Evidence</h2></div>
+              <div id="ai-left-panel"></div>
+            </div>
+
+            <!-- MAIN PANEL -->
+            <div style="display:flex;flex-direction:column;gap:12px;">
               <div class="card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <div>
-                    <div class="card-title" id="inv-title">Select an incident</div>
-                    <div class="muted" id="inv-meta"></div>
-                  </div>
-                  <div style="display:flex;gap:6px;">
-                    <button class="btn btn-sm" id="btn-mark-investigating">Mark Investigating</button>
-                    <button class="btn btn-success btn-sm" id="btn-mark-resolved">Resolve Incident</button>
-                  </div>
+                <div class="card-head">
+                  <h2 class="card-title">Verified Observations vs. Hypotheses</h2>
+                  <span class="muted mono" id="ai-provider-label"></span>
                 </div>
-
-                <h4 style="margin:14px 0 8px;font-size:12.5px;">Attack Topology &amp; Blast Radius Graph</h4>
-                <div class="graph-box" id="inv-attack-graph"></div>
-
-                <h4 style="margin:14px 0 8px;font-size:12.5px;">Correlated Attack Timeline</h4>
-                <div id="inv-timeline"></div>
+                <div id="ai-findings-panel"></div>
+              </div>
+              <div class="card">
+                <div class="card-head"><h2 class="card-title">AI Analyst Conversation</h2></div>
+                <div class="chat-box" id="ai-chat-box"></div>
+                <div style="display:flex;gap:8px;margin-top:8px;">
+                  <input id="ai-chat-input" placeholder="Ask about evidence, Splunk SPL queries, or blast radius..." />
+                  <button class="btn btn-primary btn-sm" id="btn-ai-chat-send">Send</button>
+                </div>
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:14px;">
-              <div class="card">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <div class="card-title" style="margin:0;">AI Investigation Brief</div>
-                  <span class="muted mono" id="inv-ai-provider"></span>
-                </div>
-                <div id="inv-ai-brief" style="margin-top:10px;"></div>
-                <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;" id="inv-soar-actions"></div>
-                <div id="inv-soar-output" style="margin-top:10px;"></div>
-              </div>
-
-              <div class="card">
-                <div class="card-title">Extracted Entities JSON</div>
-                <div id="inv-entities" class="code-block" style="max-height:170px;"></div>
-              </div>
-
-              <div class="card">
-                <div class="card-title">AI SOC Copilot</div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                  <button class="btn btn-sm copilot-prompt" data-q="What is the blast radius and impacted assets?">Blast Radius?</button>
-                  <button class="btn btn-sm copilot-prompt" data-q="Explain the MITRE ATT&CK chain and root cause.">Explain MITRE Chain</button>
-                  <button class="btn btn-sm copilot-prompt" data-q="Give me immediate containment steps and CLI commands.">Containment CLI</button>
-                </div>
-                <div class="chat-box" id="copilot-chat"></div>
-                <div style="display:flex;gap:8px;margin-top:10px;">
-                  <input id="copilot-input" placeholder="Ask AegisAI about this incident, IOCs, or remediation..." />
-                  <button class="btn btn-primary" id="btn-copilot-send">Ask AI</button>
-                </div>
-              </div>
+            <!-- RIGHT PANEL -->
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Risk, Confidence &amp; Actions</h2></div>
+              <div id="ai-right-panel"></div>
             </div>
           </div>
         </section>
 
-        <!-- TAB 3: THREAT INTEL & MITRE ATT&CK -->
-        <section id="tab-intel" class="tab-panel">
+        <!-- 5. THREAT INTELLIGENCE -->
+        <section id="page-intel" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Threat Intelligence</h1>
+              <div class="page-sub">IOC feeds, reputation enrichment, associated campaigns &amp; MITRE ATT&amp;CK mappings</div>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="card">
-              <div class="card-title">IOC Extractor &amp; Threat Intel Enricher</div>
-              <div class="muted" style="margin-bottom:8px;">Paste an IP, domain, SHA256 hash, package@version, or raw security log to extract &amp; score indicators.</div>
-              <textarea id="enrich-input" rows="4" placeholder="e.g. Connection from 185.220.101.47 to cdn-telemetry-sync.xyz using auth-helper-utils@2.4.1"></textarea>
-              <div style="margin-top:8px;display:flex;gap:8px;">
-                <button class="btn btn-primary" id="btn-enrich">Extract &amp; Enrich IOCs</button>
-              </div>
-              <div id="enrich-results" style="margin-top:12px;"></div>
+              <div class="card-head"><h2 class="card-title">IOC Investigation &amp; Enrichment</h2></div>
+              <textarea id="ti-enrich-input" rows="3" placeholder="Paste IP, domain, SHA256, package, or raw Splunk log..."></textarea>
+              <button class="btn btn-primary btn-sm" id="btn-ti-enrich" style="margin-top:8px;">Enrich Indicator(s)</button>
+              <div id="ti-enrich-out" style="margin-top:10px;"></div>
             </div>
-
             <div class="card">
-              <div class="card-title">Submit Custom Threat Indicator (IOC)</div>
-              <div class="form-row">
-                <div>
-                  <label>Indicator</label>
-                  <input id="new-ioc-val" placeholder="e.g. 203.0.113.99 or evil-c2.top" />
-                </div>
-                <div>
-                  <label>Type</label>
-                  <select id="new-ioc-type">
-                    <option value="ip">IP Address</option>
-                    <option value="domain">Domain</option>
-                    <option value="sha256">SHA256</option>
-                    <option value="package">Package</option>
-                    <option value="email">Email</option>
-                    <option value="url">URL</option>
-                  </select>
-                </div>
-                <div>
-                  <label>Threat Level</label>
-                  <select id="new-ioc-sev">
-                    <option value="critical">Critical</option>
-                    <option value="high" selected>High</option>
-                    <option value="medium">Medium</option>
-                    <option value="low">Low</option>
-                  </select>
-                </div>
-              </div>
-              <div class="form-row">
-                <div>
-                  <label>Tags (comma-separated)</label>
-                  <input id="new-ioc-tags" placeholder="c2, phishing, apt" />
-                </div>
-                <div>
-                  <label>MITRE Techniques (comma-separated)</label>
-                  <input id="new-ioc-mitre" placeholder="T1071.001, T1059.001" />
-                </div>
-              </div>
-              <div>
-                <label>Description</label>
-                <input id="new-ioc-desc" placeholder="Context from internal threat hunt or partner ISAC..." />
-              </div>
-              <button class="btn btn-primary" id="btn-add-ioc" style="margin-top:10px;">Add IOC to Threat Feed</button>
-            </div>
-          </div>
-
-          <div class="card" style="margin-top:16px;">
-            <div class="section-header" style="margin:0 0 10px;">
-              <div class="card-title" style="margin:0;">Active Threat Intelligence IOC Repository</div>
-              <div class="filter-bar">
-                <input id="ioc-search" placeholder="Search IOCs, tags, or feeds..." />
-                <select id="ioc-type-filter">
-                  <option value="">All Types</option>
-                  <option value="ip">IP</option>
-                  <option value="domain">Domain</option>
-                  <option value="sha256">SHA256</option>
-                  <option value="package">Package</option>
-                  <option value="email">Email</option>
+              <div class="card-head"><h2 class="card-title">Add Indicator to Threat Feed</h2></div>
+              <div class="form-grid">
+                <input id="ti-new-ind" placeholder="Indicator value" />
+                <select id="ti-new-type">
+                  <option value="ip">IP</option><option value="domain">Domain</option><option value="sha256">SHA256</option><option value="package">Package</option><option value="email">Email</option>
+                </select>
+                <select id="ti-new-sev">
+                  <option value="critical">Critical</option><option value="high" selected>High</option><option value="medium">Medium</option>
                 </select>
               </div>
+              <input id="ti-new-desc" placeholder="Campaign or threat context" style="margin-bottom:8px;" />
+              <button class="btn btn-primary btn-sm role-write" id="btn-ti-add">Save Indicator</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">IOC Repository</h2>
+              <input id="ti-search" placeholder="Filter IOCs..." style="max-width:240px;" />
             </div>
             <div class="table-wrap">
               <table>
-                <thead>
-                  <tr>
-                    <th>Indicator</th>
-                    <th>Type</th>
-                    <th>Threat Level</th>
-                    <th>Confidence</th>
-                    <th>Feed</th>
-                    <th>MITRE</th>
-                    <th>Hits</th>
-                    <th>Description</th>
-                  </tr>
-                </thead>
-                <tbody id="ioc-table-body"></tbody>
+                <thead><tr><th>IOC Value</th><th>Type</th><th>Reputation</th><th>Confidence</th><th>Source</th><th>First Seen</th><th>Last Seen</th><th>MITRE</th></tr></thead>
+                <tbody id="ti-table-body"></tbody>
               </table>
             </div>
           </div>
-
-          <div class="card" style="margin-top:16px;">
-            <div class="card-title">MITRE ATT&amp;CK Enterprise Detection Coverage Heatmap</div>
-            <div class="muted" style="margin-bottom:12px;">Techniques dynamically highlighted based on live correlated detections</div>
-            <div class="mitre-grid" id="mitre-grid"></div>
-          </div>
         </section>
 
-        <!-- TAB 4: SOAR PLAYBOOKS & AUDIT -->
-        <section id="tab-soar" class="tab-panel">
-          <div class="section-header">
-            <div class="section-title">Automated SOAR Containment Playbooks</div>
-            <div style="display:flex;align-items:center;gap:8px;min-width:280px;">
-              <span class="muted">Target Incident:</span>
-              <select id="soar-target-incident"></select>
+        <!-- 6. DETECTION RULES -->
+        <section id="page-rules" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Detection Rules</h1>
+              <div class="page-sub">Splunk SPL correlation signatures mapped to MITRE ATT&amp;CK</div>
             </div>
           </div>
-          <div class="grid-even" id="playbooks-grid"></div>
-
-          <div class="grid-2" style="margin-top:18px;">
-            <div class="card">
-              <div class="card-title">Playbook Execution History</div>
-              <div id="playbook-runs-list"></div>
-            </div>
-            <div class="card">
-              <div class="card-title">Immutable SOC Audit Trail</div>
-              <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Actor</th>
-                      <th>Action</th>
-                      <th>Target</th>
-                      <th>Details</th>
-                    </tr>
-                  </thead>
-                  <tbody id="audit-body"></tbody>
-                </table>
-              </div>
+          <div class="card">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Rule ID</th><th>Name</th><th>Category</th><th>Severity</th><th>MITRE</th><th>Hits</th><th>SPL Query</th><th>State</th></tr></thead>
+                <tbody id="rules-table-body"></tbody>
+              </table>
             </div>
           </div>
         </section>
 
-        <!-- TAB 5: SPLUNK SIEM, AI SETTINGS & LOG INGESTION -->
-        <section id="tab-settings" class="tab-panel">
-          <div class="card" style="margin-bottom:16px;">
-            <div class="card-title">
-              <span>Splunk SIEM Collector &amp; SPL Search Connector</span>
-              <span class="muted" id="splunk-status-msg"></span>
+        <!-- 7. MITRE ATT&CK -->
+        <section id="page-mitre" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">MITRE ATT&amp;CK Matrix</h1>
+              <div class="page-sub">Interactive tactics, techniques, detection coverage, and active observation counts</div>
             </div>
-            <div class="muted" style="margin-bottom:12px;">
-              Connect SentinelAI directly to Splunk Enterprise / Splunk Cloud REST API (<code>/services/search/jobs</code>) or run the built-in Splunk Enterprise simulator (<code>WinEventLog:Security</code>, <code>linux_secure</code>, <code>aws:cloudtrail</code>, <code>stream:dns</code>).
-            </div>
-            <div class="form-row">
-              <div>
-                <label>Connector Mode</label>
-                <select id="splunk-mode">
-                  <option value="simulated">Simulated Splunk Enterprise Lab</option>
-                  <option value="live">Live Splunk REST API (:8089)</option>
-                </select>
-              </div>
-              <div>
-                <label>Splunk Management URL</label>
-                <input id="splunk-url" placeholder="https://splunk.corp.local:8089" />
-              </div>
-              <div>
-                <label>Default Index</label>
-                <input id="splunk-index" placeholder="security" />
-              </div>
-              <div>
-                <label>Splunk Bearer Token</label>
-                <input id="splunk-token" type="password" placeholder="••••••••" />
-              </div>
-            </div>
-            <div style="margin-bottom:10px;">
-              <label>SPL Query</label>
-              <input id="splunk-spl" />
-            </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-              <button class="btn btn-sm" id="btn-save-splunk" type="button">Save Splunk Config</button>
-              <button class="btn btn-primary btn-sm" id="btn-pull-splunk" type="button">Pull &amp; Analyze First 10 Splunk Alerts</button>
-            </div>
-            <div id="splunk-pull-output" style="margin-top:10px;"></div>
           </div>
+          <div class="card">
+            <div id="mitre-full-matrix" class="mitre-grid"></div>
+          </div>
+        </section>
 
+        <!-- 8. RESPONSE PLAYBOOKS -->
+        <section id="page-playbooks" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Response Playbooks</h1>
+              <div class="page-sub">All high-impact containment actions require explicit human approval</div>
+            </div>
+            <select class="ctl-select" id="pb-target-inc" style="min-width:280px;"></select>
+          </div>
+          <div class="grid-even" id="pb-cards-grid" style="margin-bottom:14px;"></div>
+          <div class="card">
+            <div class="card-head"><h2 class="card-title">Execution History &amp; Approval Audit</h2></div>
+            <div id="pb-history-list"></div>
+          </div>
+        </section>
+
+        <!-- 9. ASSETS & ENDPOINTS -->
+        <section id="page-assets" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Assets &amp; Endpoints</h1>
+              <div class="page-sub">Tracked workstations, servers, IAM principals, and live containment states</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Asset / Identity</th><th>Type</th><th>Status</th><th>Alert Hits</th><th>Peak Risk</th><th>Last Updated</th></tr></thead>
+                <tbody id="assets-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 10. INTEGRATIONS -->
+        <section id="page-integrations" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Integrations</h1>
+              <div class="page-sub">SIEM, endpoint telemetry, threat feeds &amp; AI connectors (secrets masked)</div>
+            </div>
+          </div>
+          <div class="grid-even" id="integrations-grid" style="margin-bottom:14px;"></div>
+          <div class="card">
+            <div class="card-head"><h2 class="card-title">Splunk REST API Configuration</h2></div>
+            <div class="form-grid">
+              <div><label>Mode</label><select id="int-sp-mode"><option value="simulated">Simulated Splunk Lab</option><option value="live">Live Splunk REST API (:8089)</option></select></div>
+              <div><label>Splunk URL</label><input id="int-sp-url" /></div>
+              <div><label>Default Index</label><input id="int-sp-index" /></div>
+              <div><label>Bearer Token (masked)</label><input id="int-sp-token" type="password" placeholder="Leave blank to keep existing" /></div>
+            </div>
+            <label>Default SPL Query</label>
+            <input id="int-sp-spl" style="margin-bottom:10px;" />
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm role-write" id="btn-int-save-splunk">Save Splunk Configuration</button>
+              <button class="btn btn-primary btn-sm role-write" id="btn-int-pull-splunk">Test Sync &amp; Pull 10 Alerts</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 11. REPORTS & ANALYTICS -->
+        <section id="page-reports" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Reports &amp; Analytics</h1>
+              <div class="page-sub">SOC operational KPIs, MTTD/MTTR, analyst performance, CSV &amp; PDF exports</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <a class="btn btn-sm" id="btn-export-csv" href="/api/reports/export">Export CSV</a>
+              <button class="btn btn-primary btn-sm" id="btn-export-pdf" type="button">Export / Print PDF</button>
+            </div>
+          </div>
+          <div id="reports-body"></div>
+        </section>
+
+        <!-- 12. SETTINGS -->
+        <section id="page-settings" class="page-panel">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Platform Settings &amp; Telemetry Ingestion</h1>
+              <div class="page-sub">Configure AI investigation engine and ingest custom security events</div>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="card">
-              <div class="card-title">Pluggable AI Engine Configuration</div>
-              <div class="muted" style="margin-bottom:12px;">
-                Switch between the built-in zero-dependency Deterministic AI Analyst or connect Gemini, OpenAI, or local Ollama.
-                If a remote provider is unreachable, AegisAI automatically falls back to the local analyst.
+              <div class="card-head"><h2 class="card-title">AI Investigation Provider</h2></div>
+              <div class="form-grid">
+                <div><label>Provider</label><select id="set-llm-provider"><option value="local_fallback">Built-in Deterministic Analyst</option><option value="openai">OpenAI API</option><option value="gemini">Google Gemini API</option><option value="ollama">Local Ollama</option></select></div>
+                <div><label>Model</label><input id="set-llm-model" /></div>
+                <div><label>Endpoint URL</label><input id="set-llm-endpoint" /></div>
+                <div><label>API Key (never displayed)</label><input id="set-llm-key" type="password" placeholder="••••••••" /></div>
               </div>
-              <div class="form-row">
-                <div>
-                  <label>AI Provider</label>
-                  <select id="llm-provider">
-                    <option value="local_fallback">Built-in Local AI Analyst (Fallback)</option>
-                    <option value="gemini">Google Gemini API</option>
-                    <option value="openai">OpenAI / Compatible API</option>
-                    <option value="ollama">Local Ollama Server</option>
-                  </select>
-                </div>
-                <div>
-                  <label>Model Name</label>
-                  <input id="llm-model" placeholder="e.g. gemini-2.5-flash / gpt-4o-mini / llama3.1:8b" />
-                </div>
-              </div>
-              <div class="form-row">
-                <div>
-                  <label>Endpoint URL (optional for Gemini/OpenAI)</label>
-                  <input id="llm-endpoint" placeholder="https://..." />
-                </div>
-                <div>
-                  <label>API Key (leave blank to keep existing or use env var)</label>
-                  <input id="llm-key" type="password" placeholder="••••••••" />
-                </div>
-              </div>
-              <div style="display:flex;align-items:center;gap:12px;margin-top:8px;">
-                <button class="btn btn-primary" id="btn-save-llm">Save AI Configuration</button>
-                <span class="muted" id="llm-status-msg"></span>
-              </div>
+              <button class="btn btn-primary btn-sm role-write" id="btn-save-llm">Save AI Provider</button>
+              <span class="muted" id="set-llm-status" style="margin-left:10px;"></span>
             </div>
-
             <div class="card">
-              <div class="card-title">Live Security Log Ingestion Sandbox</div>
-              <div class="muted" style="margin-bottom:8px;">Submit raw JSON or syslog telemetry to run the real-time detection, IOC matching, MITRE mapping, and correlation pipeline.</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-                <button class="btn btn-sm preset-log" data-preset="okta">Preset: Okta Impossible Travel</button>
-                <button class="btn btn-sm preset-log" data-preset="edr">Preset: EDR Ransomware</button>
-                <button class="btn btn-sm preset-log" data-preset="cloud">Preset: AWS S3 Exfil</button>
+              <div class="card-head"><h2 class="card-title">Custom Event Ingestion</h2></div>
+              <div class="form-grid">
+                <div><label>Source</label><input id="set-ing-source" value="splunk:WinEventLog:Security" /></div>
+                <div><label>Scenario Tag</label><input id="set-ing-scn" placeholder="custom-hunt" /></div>
               </div>
-              <div class="form-row">
-                <div>
-                  <label>Telemetry Source</label>
-                  <input id="ingest-source" value="crowdstrike" />
-                </div>
-                <div>
-                  <label>Optional Scenario Tag</label>
-                  <input id="ingest-scenario" placeholder="custom-hunt" />
-                </div>
-              </div>
-              <label>Raw Event Payload (JSON or Text)</label>
-              <textarea id="ingest-payload" rows="7"></textarea>
-              <button class="btn btn-primary" id="btn-ingest-log" style="margin-top:10px;">Ingest &amp; Analyze Event</button>
-              <div id="ingest-result" style="margin-top:10px;"></div>
+              <label>Raw Event JSON</label>
+              <textarea id="set-ing-raw" rows="5"></textarea>
+              <button class="btn btn-primary btn-sm role-write" id="btn-set-ingest" style="margin-top:8px;">Ingest Event</button>
             </div>
           </div>
         </section>
@@ -547,11 +537,31 @@
     </div>
   </div>
 
-  <!-- COMMAND PALETTE MODAL -->
-  <div class="modal-backdrop" id="cmd-modal-backdrop">
-    <div class="cmd-modal">
-      <input class="cmd-input" id="cmd-search-input" placeholder="Type to jump to Incidents, Scenarios, Playbooks, or Tabs..." />
-      <div class="cmd-results" id="cmd-results"></div>
+  <!-- ALERT DETAIL DRAWER -->
+  <div class="drawer-backdrop" id="alert-drawer-backdrop">
+    <div class="drawer" id="alert-drawer"></div>
+  </div>
+
+  <!-- NOTIFICATION POPOVER -->
+  <div class="notif-popover" id="notif-popover"></div>
+
+  <!-- GLOBAL SEARCH MODAL -->
+  <div class="modal-backdrop" id="search-modal-backdrop">
+    <div class="modal-box" style="padding:0;overflow:hidden;">
+      <input id="global-search-input" style="border:none;border-bottom:1px solid var(--border);border-radius:0;padding:12px 14px;" placeholder="Jump to page, alert, incident, rule, or IOC..." />
+      <div id="global-search-results" style="max-height:340px;overflow-y:auto;padding:8px;"></div>
+    </div>
+  </div>
+
+  <!-- HUMAN APPROVAL CONFIRMATION MODAL -->
+  <div class="modal-backdrop" id="confirm-modal-backdrop">
+    <div class="modal-box">
+      <h3 style="margin:0 0 8px;font-size:15px;" id="confirm-title">Confirm Action</h3>
+      <p class="muted" id="confirm-body" style="margin:0 0 14px;"></p>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn btn-sm" id="btn-confirm-cancel" type="button">Cancel</button>
+        <button class="btn btn-danger btn-sm" id="btn-confirm-ok" type="button">Approve &amp; Execute</button>
+      </div>
     </div>
   </div>
 

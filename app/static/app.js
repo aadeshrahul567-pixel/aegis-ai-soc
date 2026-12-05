@@ -1,11 +1,16 @@
-const state = {
+const appState = {
+  page: "overview",
+  tenant: "",
+  role: "lead",
   dashboard: null,
-  scenarios: [],
+  alerts: [],
+  alertPage: 1,
+  alertPageSize: 10,
+  alertSortBy: "created_at",
+  alertSortDir: "desc",
   incidents: [],
   selectedIncidentId: null,
-  lastGraph: null,
-  playbooks: [],
-  autoRefreshTimer: null,
+  confirmCallback: null,
 };
 
 function esc(val) {
@@ -16,16 +21,16 @@ function esc(val) {
     .replace(/"/g, "&quot;");
 }
 
-function cssVar(name, fallback) {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
+function fmtTime(iso) {
+  if (!iso) return "-";
+  return String(iso).replace("T", " ").slice(0, 19);
 }
 
-function showToast(msg) {
+function toast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.classList.add("show");
-  setTimeout(() => el.classList.remove("show"), 3200);
+  setTimeout(() => el.classList.remove("show"), 3000);
 }
 
 async function api(path, opts = {}) {
@@ -45,751 +50,680 @@ function sevBadge(sev) {
   return `<span class="badge sev-${esc(s)}">${esc(s)}</span>`;
 }
 
-function statusPill(st) {
-  const s = (st || "open").toLowerCase();
-  return `<span class="status-pill st-${esc(s)}">${esc(s)}</span>`;
+function stPill(st) {
+  const s = (st || "new").toLowerCase();
+  return `<span class="st-pill st-${esc(s)}">${esc(s.replace(/_/g, " "))}</span>`;
 }
 
-function riskChip(score) {
-  const n = Number(score || 0);
-  const color = n >= 85 ? "var(--critical)" : n >= 65 ? "var(--high)" : n >= 40 ? "var(--medium)" : "var(--accent)";
-  return `<span class="risk-chip"><span>${n}</span><span class="risk-mini-bar"><span style="width:${n}%;background:${color};"></span></span></span>`;
-}
-
-// --- THEME & GUIDE PERSISTENCE ---
-function applyTheme(theme) {
-  const chosen = ["obsidian", "cyber", "light"].includes(theme) ? theme : "obsidian";
-  document.documentElement.setAttribute("data-theme", chosen);
-  localStorage.setItem("aegis_theme", chosen);
-  document.querySelectorAll(".theme-opt").forEach((b) => {
-    b.classList.toggle("active", b.dataset.themeChoice === chosen);
+function applyRolePermissions() {
+  const readOnly = appState.role === "auditor";
+  document.querySelectorAll(".role-write").forEach((el) => {
+    el.disabled = readOnly;
+    if (readOnly) el.title = "Read-Only Auditor role cannot execute mutations";
+    else el.removeAttribute("title");
   });
-  if (state.dashboard) {
-    renderRiskVelocitySvg(state.dashboard.timeline_series || []);
-    renderSeverityDonutAndCategories(
-      state.dashboard.severity_breakdown || {},
-      state.dashboard.category_breakdown || {},
-      state.dashboard.kpis?.total_alerts || 0
-    );
-  }
-  if (state.lastGraph) renderAttackGraphSvg(state.lastGraph);
 }
 
-document.querySelectorAll(".theme-opt").forEach((btn) => {
-  btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+function openConfirm(title, body, onConfirm) {
+  if (appState.role === "auditor") return toast("Read-Only Auditor role cannot approve or run actions.");
+  document.getElementById("confirm-title").textContent = title;
+  document.getElementById("confirm-body").textContent = body;
+  appState.confirmCallback = onConfirm;
+  document.getElementById("confirm-modal-backdrop").classList.add("open");
+}
+
+document.getElementById("btn-confirm-cancel").addEventListener("click", () => {
+  document.getElementById("confirm-modal-backdrop").classList.remove("open");
+  appState.confirmCallback = null;
 });
-applyTheme(localStorage.getItem("aegis_theme") || "obsidian");
-
-const guideBanner = document.getElementById("guide-banner");
-if (localStorage.getItem("aegis_guide_dismissed") === "1" && guideBanner) {
-  guideBanner.style.display = "none";
-}
-document.getElementById("btn-dismiss-guide")?.addEventListener("click", () => {
-  localStorage.setItem("aegis_guide_dismissed", "1");
-  guideBanner.style.display = "none";
+document.getElementById("btn-confirm-ok").addEventListener("click", async () => {
+  document.getElementById("confirm-modal-backdrop").classList.remove("open");
+  const cb = appState.confirmCallback;
+  appState.confirmCallback = null;
+  if (cb) await cb();
 });
 
-function switchTab(tabName) {
-  document.querySelectorAll(".tab-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tabName);
-  });
-  document.querySelectorAll(".tab-panel").forEach((p) => {
-    p.classList.toggle("active", p.id === `tab-${tabName}`);
-  });
-  if (tabName === "investigate") loadInvestigationTab();
-  if (tabName === "intel") loadIntelTab();
-  if (tabName === "soar") loadSoarTab();
-  if (tabName === "settings") loadSettingsTab();
-}
+// --- NAVIGATION & SHELL ---
+window.navigateTo = function (page) {
+  appState.page = page;
+  document.querySelectorAll(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.page === page));
+  document.querySelectorAll(".page-panel").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
 
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  if (page === "overview") loadOverview();
+  if (page === "alerts") loadAlertsPage();
+  if (page === "incidents") loadIncidentsPage();
+  if (page === "investigation") loadInvestigationPage();
+  if (page === "intel") loadIntelPage();
+  if (page === "rules") loadRulesPage();
+  if (page === "mitre") loadMitrePage();
+  if (page === "playbooks") loadPlaybooksPage();
+  if (page === "assets") loadAssetsPage();
+  if (page === "integrations") loadIntegrationsPage();
+  if (page === "reports") loadReportsPage();
+  if (page === "settings") loadSettingsPage();
+};
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => navigateTo(btn.dataset.page));
 });
 
-function renderRiskVelocitySvg(series) {
-  const host = document.getElementById("svg-risk-chart");
+document.getElementById("btn-collapse-sidebar").addEventListener("click", () => {
+  document.getElementById("app-shell").classList.toggle("sidebar-collapsed");
+});
+
+document.getElementById("btn-shortcut-settings").addEventListener("click", () => navigateTo("settings"));
+
+document.getElementById("env-select").addEventListener("change", (e) => {
+  appState.tenant = e.target.value;
+  appState.selectedIncidentId = null;
+  navigateTo(appState.page);
+});
+
+document.getElementById("timerange-select").addEventListener("change", (e) => {
+  document.getElementById("ov-timerange-label").textContent = e.target.options[e.target.selectedIndex].text;
+});
+
+document.getElementById("role-select").addEventListener("change", (e) => {
+  appState.role = e.target.value;
+  applyRolePermissions();
+  toast(`Active role switched to ${e.target.options[e.target.selectedIndex].text}`);
+});
+
+// Notification Center
+document.getElementById("btn-notifs").addEventListener("click", () => {
+  const pop = document.getElementById("notif-popover");
+  pop.classList.toggle("open");
+  const d = appState.dashboard;
+  if (!d) return;
+  const items = (d.recent_alerts || []).slice(0, 6);
+  pop.innerHTML = `<div style="font-weight:700;margin-bottom:8px;">SOC Notification Center</div>` +
+    (items.length
+      ? items.map((a) => `<div style="border-bottom:1px solid var(--border);padding:6px 0;">
+          <div style="display:flex;justify-content:space-between;">${sevBadge(a.severity)}<span class="mono muted">${esc(a.id)}</span></div>
+          <div style="margin-top:3px;font-size:12px;">${esc(a.title)}</div>
+        </div>`).join("")
+      : `<div class="muted">No recent notifications.</div>`);
+});
+
+// --- 1. OVERVIEW DASHBOARD ---
+function renderAlertsLineChart(series) {
+  const host = document.getElementById("chart-alerts-line");
   if (!series || !series.length) {
-    host.innerHTML = `<div class="muted" style="padding:24px 0;">No telemetry events ingested yet.</div>`;
+    host.innerHTML = `<div class="muted" style="padding:28px 0;">No alerts in selected window.</div>`;
     return;
   }
-  const gridColor = cssVar("--chart-grid", "#1e2c4a");
-  const labelColor = cssVar("--text-muted", "#8b9ec2");
-  const accentColor = cssVar("--accent", "#38bdf8");
-
-  const w = 620;
-  const h = 165;
-  const padX = 28;
-  const padY = 18;
-  const chartW = w - padX * 2;
-  const chartH = h - padY * 2;
-  const barW = Math.max(8, Math.min(24, chartW / Math.max(series.length, 1) - 4));
-  const step = chartW / Math.max(series.length, 1);
-
-  const colorFor = (sev) =>
-    sev === "critical" ? "#ef4444" : sev === "high" ? "#f97316" : sev === "medium" ? "#eab308" : accentColor;
-
-  const pts = [];
-  const bars = series
-    .map((item, idx) => {
-      const cx = padX + idx * step + step / 2;
-      const bh = Math.max(6, (item.risk_score / 100) * chartH);
-      const y = padY + chartH - bh;
-      pts.push(`${cx.toFixed(1)},${y.toFixed(1)}`);
-      return `<g>
-        <title>${esc(item.id)} (${esc(item.label)}) · Risk ${item.risk_score}/100\n${esc(item.title)}</title>
-        <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(
-        1
-      )}" rx="5" fill="${colorFor(item.severity)}" fill-opacity="0.78" />
-        <text x="${cx.toFixed(1)}" y="${h - 3}" text-anchor="middle" fill="${labelColor}" font-size="8.5">${esc(
-        item.label.slice(0, 6)
-      )}</text>
-      </g>`;
-    })
-    .join("");
-
-  const poly = pts.length > 1 ? `<polyline fill="none" stroke="${accentColor}" stroke-width="2" points="${pts.join(" ")}" />` : "";
-  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:170px;display:block;">
-    <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="${gridColor}" stroke-dasharray="3 3"/>
-    <line x1="${padX}" y1="${padY + chartH / 2}" x2="${w - padX}" y2="${padY + chartH / 2}" stroke="${gridColor}" stroke-dasharray="3 3"/>
-    <line x1="${padX}" y1="${padY + chartH}" x2="${w - padX}" y2="${padY + chartH}" stroke="${gridColor}"/>
-    ${bars}
-    ${poly}
-  </svg>`;
-}
-
-function renderSeverityDonutAndCategories(sev, cats, totalAlerts) {
-  const donut = document.getElementById("svg-severity-donut");
-  const trackColor = cssVar("--chart-grid", "#1e2c4a");
-  const textColor = cssVar("--text", "#eef3fb");
-  const mutedColor = cssVar("--text-muted", "#8b9ec2");
-
-  const total = Math.max(totalAlerts, 1);
-  const segs = [
-    { key: "critical", val: sev.critical || 0, color: "#ef4444" },
-    { key: "high", val: sev.high || 0, color: "#f97316" },
-    { key: "medium", val: sev.medium || 0, color: "#eab308" },
-    { key: "low", val: (sev.low || 0) + (sev.info || 0), color: "#22c55e" },
-  ];
-  const r = 42;
-  const circ = 2 * Math.PI * r;
-  let offset = 0;
-  const circles = segs
-    .filter((s) => s.val > 0)
-    .map((s) => {
-      const len = (s.val / total) * circ;
-      const dash = `${len.toFixed(1)} ${(circ - len).toFixed(1)}`;
-      const c = `<circle cx="56" cy="56" r="${r}" fill="transparent" stroke="${s.color}" stroke-width="12"
-        stroke-dasharray="${dash}" stroke-dashoffset="${(-offset).toFixed(1)}" transform="rotate(-90 56 56)" />`;
-      offset += len;
-      return c;
-    })
-    .join("");
-
-  donut.innerHTML = `<svg viewBox="0 0 112 112" style="width:118px;height:118px;display:block;margin:auto;">
-    <circle cx="56" cy="56" r="${r}" fill="transparent" stroke="${trackColor}" stroke-width="12" />
-    ${circles}
-    <text x="56" y="54" text-anchor="middle" fill="${textColor}" font-size="18" font-weight="800">${totalAlerts}</text>
-    <text x="56" y="68" text-anchor="middle" fill="${mutedColor}" font-size="9">ALERTS</text>
-  </svg>`;
-  document.getElementById("severity-summary-label").textContent = `${sev.critical || 0} Crit · ${sev.high || 0} High`;
-
-  const catHost = document.getElementById("category-bars");
-  const catEntries = Object.entries(cats || {});
-  if (!catEntries.length) {
-    catHost.innerHTML = `<div class="muted">No categories recorded.</div>`;
-    return;
-  }
-  catHost.innerHTML = catEntries
-    .map(([name, cnt]) => {
-      const pct = Math.round((cnt / total) * 100);
-      return `<div class="dist-bar-row">
-        <div style="display:flex;justify-content:space-between;font-size:11.5px;">
-          <span>${esc(name.replace("_", " / ").toUpperCase())}</span>
-          <span class="mono">${cnt} (${pct}%)</span>
-        </div>
-        <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%"></div></div>
-      </div>`;
-    })
-    .join("");
-}
-
-function renderIncidentsTable() {
-  const q = (document.getElementById("inc-filter-q")?.value || "").toLowerCase();
-  const sev = document.getElementById("inc-filter-sev")?.value || "";
-  const filtered = (state.incidents || []).filter((i) => {
-    const matchQ = !q || i.title.toLowerCase().includes(q) || i.id.toLowerCase().includes(q) || i.category.toLowerCase().includes(q);
-    const matchS = !sev || i.severity === sev;
-    return matchQ && matchS;
+  const w = 560, h = 165, px = 28, py = 16, cw = w - px * 2, ch = h - py * 2;
+  const step = cw / Math.max(1, series.length - 1);
+  const pts = series.map((s, i) => {
+    const x = series.length === 1 ? px + cw / 2 : px + i * step;
+    const y = py + ch - (s.risk_score / 100) * ch;
+    return { x, y, s };
   });
-
-  document.getElementById("overview-incidents-body").innerHTML = filtered.length
-    ? filtered
-        .map(
-          (i) => `
-          <tr class="clickable" onclick="openIncident('${esc(i.id)}')">
-            <td class="mono">${esc(i.id)}</td>
-            <td><strong>${esc(i.title)}</strong><div class="muted">${esc(i.category)}</div></td>
-            <td>${sevBadge(i.severity)}</td>
-            <td>${riskChip(i.risk_score)}</td>
-            <td>${statusPill(i.status)}</td>
-            <td class="mono">${esc((i.mitre_chain || []).slice(0, 4).join(", "))}</td>
-          </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="6" class="muted">No matching incidents.</td></tr>`;
+  const line = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const dots = pts
+    .map((p) => {
+      const c = p.s.severity === "critical" ? "#EF4444" : p.s.severity === "high" ? "#F97316" : p.s.severity === "medium" ? "#F59E0B" : "#3B82F6";
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${c}"><title>${esc(p.s.id)}: Risk ${p.s.risk_score} (${esc(p.s.title)})</title></circle>`;
+    })
+    .join("");
+  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:165px;display:block;">
+    <line x1="${px}" y1="${py}" x2="${w - px}" y2="${py}" stroke="#263445" stroke-dasharray="3 3"/>
+    <line x1="${px}" y1="${py + ch / 2}" x2="${w - px}" y2="${py + ch / 2}" stroke="#263445" stroke-dasharray="3 3"/>
+    <line x1="${px}" y1="${py + ch}" x2="${w - px}" y2="${py + ch}" stroke="#263445"/>
+    ${pts.length > 1 ? `<polyline fill="none" stroke="#3B82F6" stroke-width="2" points="${line}"/>` : ""}
+    ${dots}
+  </svg>`;
 }
 
-document.getElementById("inc-filter-q").addEventListener("input", renderIncidentsTable);
-document.getElementById("inc-filter-sev").addEventListener("change", renderIncidentsTable);
-
-function currentTenant() {
-  return document.getElementById("tenant-select")?.value || "";
+function renderSeverityDonut(sev, total) {
+  const host = document.getElementById("chart-sev-donut");
+  const leg = document.getElementById("chart-sev-legend");
+  const t = Math.max(1, total);
+  const items = [
+    { label: "Critical", val: sev.critical || 0, color: "#EF4444" },
+    { label: "High", val: sev.high || 0, color: "#F97316" },
+    { label: "Medium", val: sev.medium || 0, color: "#F59E0B" },
+    { label: "Low", val: (sev.low || 0) + (sev.info || 0), color: "#22C55E" },
+  ];
+  const r = 42, circ = 2 * Math.PI * r;
+  let off = 0;
+  const arcs = items
+    .filter((i) => i.val > 0)
+    .map((i) => {
+      const len = (i.val / t) * circ;
+      const res = `<circle cx="56" cy="56" r="${r}" fill="transparent" stroke="${i.color}" stroke-width="11" stroke-dasharray="${len.toFixed(1)} ${(circ - len).toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}" transform="rotate(-90 56 56)"/>`;
+      off += len;
+      return res;
+    })
+    .join("");
+  host.innerHTML = `<svg viewBox="0 0 112 112" style="width:112px;height:112px;display:block;margin:auto;">
+    <circle cx="56" cy="56" r="${r}" fill="transparent" stroke="#263445" stroke-width="11"/>
+    ${arcs}
+    <text x="56" y="54" text-anchor="middle" fill="#F8FAFC" font-size="18" font-weight="700">${total}</text>
+    <text x="56" y="68" text-anchor="middle" fill="#94A3B8" font-size="9">ALERTS</text>
+  </svg>`;
+  document.getElementById("ov-sev-total").textContent = `${total} total`;
+  leg.innerHTML = items
+    .map(
+      (i) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
+        <span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:2px;background:${i.color};"></span>${i.label}</span>
+        <span class="mono">${i.val}</span>
+      </div>`
+    )
+    .join("");
 }
 
-document.getElementById("tenant-select")?.addEventListener("change", () => {
-  state.selectedIncidentId = null;
-  refreshOverview().catch(() => {});
-});
-
-async function refreshOverview() {
-  const t = currentTenant();
-  const dashUrl = t ? `/api/dashboard?tenant_id=${encodeURIComponent(t)}` : "/api/dashboard";
-  const [dash, scns] = await Promise.all([api(dashUrl), api("/api/scenarios")]);
-  state.dashboard = dash;
-  state.scenarios = scns;
-  state.incidents = dash.incidents || [];
-  if (!state.selectedIncidentId && state.incidents.length) {
-    state.selectedIncidentId = state.incidents[0].id;
-  }
+async function loadOverview() {
+  const q = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
+  const [dash, mitre, ints] = await Promise.all([
+    api(`/api/dashboard${q}`),
+    api("/api/mitre/techniques"),
+    api("/api/integrations/status"),
+  ]);
+  appState.dashboard = dash;
+  appState.incidents = dash.incidents || [];
+  if (!appState.selectedIncidentId && appState.incidents.length) appState.selectedIncidentId = appState.incidents[0].id;
 
   const k = dash.kpis;
-  document.getElementById("nav-badge-open").textContent = k.open_incidents;
-  document.getElementById("nav-badge-inc").textContent = k.total_incidents;
-  document.getElementById("nav-badge-ioc").textContent = k.ioc_total || 11;
-  document.getElementById("nav-badge-pb").textContent = k.playbooks_enabled || 4;
-  document.getElementById("sidebar-posture-text").textContent = `${k.open_incidents} active · ${k.contained_entities} contained assets`;
+  document.getElementById("nav-cnt-alerts").textContent = k.total_alerts;
+  document.getElementById("nav-cnt-inc").textContent = k.open_incidents;
+  document.getElementById("demo-data-badge").textContent = dash.splunk?.mode === "live" ? "Live Splunk Telemetry" : "Simulated Lab Data";
 
-  const llm = dash.llm || {};
-  document.getElementById("llm-pill").textContent = `AI: ${llm.provider || "local_fallback"}`;
-
-  const kpiCards = [
-    {
-      label: "Active Incidents",
-      val: k.open_incidents,
-      color: "var(--critical)",
-      sub: `${k.contained_incidents} contained / ${k.total_incidents} total`,
-      pct: k.total_incidents ? Math.round((k.open_incidents / k.total_incidents) * 100) : 0,
-      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
-    },
-    {
-      label: "Containment Rate",
-      val: `${k.containment_rate ?? 0}%`,
-      color: "var(--low)",
-      sub: `${k.contained_entities} isolated/locked entities`,
-      pct: k.containment_rate ?? 0,
-      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
-    },
-    {
-      label: "Critical & High Alerts",
-      val: k.critical_alerts + k.high_alerts,
-      color: "var(--high)",
-      sub: `${k.critical_alerts} critical · ${k.total_alerts} total ingested`,
-      pct: k.total_alerts ? Math.round(((k.critical_alerts + k.high_alerts) / k.total_alerts) * 100) : 0,
-      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
-    },
-    {
-      label: "Threat Intel IOC Hits",
-      val: k.ioc_hits,
-      color: "var(--accent)",
-      sub: `Across ${k.ioc_total || 11} active indicators`,
-      pct: Math.min(100, k.ioc_hits * 12),
-      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>`,
-    },
-    {
-      label: "Mean Risk & ML Score",
-      val: `${k.avg_risk_score}<span style="font-size:14px;color:var(--text-muted);">/100</span>`,
-      color: "var(--medium)",
-      sub: `IsolationForest Avg ML ${k.avg_ml_score ?? 0} (${k.ml_anomalies ?? 0} outliers)`,
-      pct: k.avg_risk_score,
-      icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
-    },
+  const cards = [
+    { label: "Total Security Alerts", val: k.total_alerts, delta: "+12% vs 24h", color: "var(--accent)" },
+    { label: "Critical Incidents", val: k.critical_incidents ?? 0, delta: "Immediate SLA", color: "var(--critical)" },
+    { label: "High-Severity Incidents", val: k.high_incidents ?? 0, delta: "Tier-2 Review", color: "var(--high)" },
+    { label: "Open Investigations", val: k.open_incidents, delta: `${k.contained_incidents} contained`, color: "var(--warning)" },
+    { label: "Detected Anomalies", val: k.ml_anomalies ?? 0, delta: `ML Avg ${k.avg_ml_score ?? 0}`, color: "var(--accent)" },
+    { label: "Mean Time to Respond", val: `${k.mttr_minutes ?? 14}m`, delta: `MTTD ${k.mttd_minutes ?? 3}m`, color: "var(--success)" },
   ];
-
-  document.getElementById("kpi-grid").innerHTML = kpiCards
+  document.getElementById("ov-kpi-grid").innerHTML = cards
     .map(
-      (c) => `
-    <div class="kpi-card">
-      <div class="kpi-top">
-        <div class="kpi-label">${c.label}</div>
-        <div class="kpi-icon" style="color:${c.color};">${c.icon}</div>
-      </div>
-      <div class="kpi-val" style="color:${c.color};">${c.val}</div>
-      <div class="kpi-sub">${c.sub}</div>
-      <div class="kpi-bar"><span style="width:${c.pct}%;background:${c.color};"></span></div>
-    </div>`
-    )
-    .join("");
-
-  renderRiskVelocitySvg(dash.timeline_series || []);
-  renderSeverityDonutAndCategories(dash.severity_breakdown || {}, dash.category_breakdown || {}, k.total_alerts);
-
-  document.getElementById("scenario-grid").innerHTML = scns
-    .map(
-      (s) => `
-      <div class="scenario-card">
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span class="badge sev-info">${esc(s.category)}</span>
-            <span class="muted mono">${esc(s.id)}</span>
-          </div>
-          <div style="font-weight:750;margin-top:7px;font-size:13.5px;">${esc(s.name)}</div>
-          <div class="muted" style="margin-top:3px;">${esc(s.industry_context)}</div>
-          <div style="font-size:12px;color:var(--text-secondary);margin-top:7px;">${esc(s.summary)}</div>
-        </div>
-        <div>
-          <div class="stage-chips" style="margin-bottom:10px;">
-            ${s.stages
-              .map(
-                (st) =>
-                  `<button class="stage-chip" onclick="runScenario('${esc(s.id)}', ${st.index})">+ Stage ${
-                    st.index + 1
-                  }: ${esc(st.source)}</button>`
-              )
-              .join("")}
-          </div>
-          <button class="btn btn-primary btn-sm" style="width:100%;" onclick="runScenario('${esc(s.id)}', null)">
-            Simulate Full ${s.stage_count}-Stage Attack Chain
-          </button>
-        </div>
+      (c) => `<div class="kpi-card">
+        <div class="kpi-head"><span>${c.label}</span><span style="width:7px;height:7px;border-radius:50%;background:${c.color};"></span></div>
+        <div class="kpi-val" style="color:${c.color};">${c.val}</div>
+        <div class="kpi-meta"><span>${c.delta}</span></div>
       </div>`
     )
     .join("");
 
-  renderIncidentsTable();
+  renderAlertsLineChart(dash.timeline_series || []);
+  renderSeverityDonut(dash.severity_breakdown || {}, k.total_alerts);
 
-  document.getElementById("entity-states-body").innerHTML = (dash.entity_states || []).length
-    ? dash.entity_states
-        .map(
-          (e) => `
-          <tr>
-            <td class="mono">${esc(e.display_name)}</td>
-            <td class="muted">${esc(e.entity_type)}</td>
-            <td>${statusPill(e.status)}</td>
-          </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="3" class="muted">No tracked entities yet.</td></tr>`;
-
-  document.getElementById("overview-alerts-body").innerHTML = (dash.recent_alerts || []).length
-    ? dash.recent_alerts
-        .map(
-          (a) => `
-          <tr>
-            <td class="mono">${esc(a.id)}</td>
-            <td>${esc(a.title)}</td>
-            <td class="mono">${esc(a.source)}</td>
-            <td>${esc(a.category)}</td>
-            <td>${sevBadge(a.severity)}</td>
-            <td>${riskChip(a.risk_score)}</td>
-            <td>${riskChip(a.ml_anomaly_score ?? 0)}</td>
-            <td class="mono">${esc((a.mitre_techniques || []).join(", "))}</td>
-            <td>${statusPill(a.status)}</td>
-          </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="9" class="muted">No alerts ingested.</td></tr>`;
-}
-
-window.runScenario = async function (scenarioId, stageIndex) {
-  const autoSoar = document.getElementById("chk-auto-soar").checked;
-  const tenantId = currentTenant() || "acme-corp";
-  const res = await api("/api/scenarios/run", {
-    method: "POST",
-    body: JSON.stringify({ scenario_id: scenarioId, stage_index: stageIndex, auto_soar: autoSoar, tenant_id: tenantId }),
-  });
-  const streamBox = document.getElementById("replay-stream-box");
-  streamBox.style.display = "block";
-  streamBox.textContent = res.results
+  document.getElementById("ov-timeline").innerHTML = (dash.recent_alerts || []).slice(0, 8)
     .map(
-      (r) =>
-        `[REPLAY:${tenantId}] ${r.stage_name} -> ${r.alert_id} [${r.severity.toUpperCase()} | Risk ${r.risk_score} | ML ${r.ml_anomaly_score}] Incident=${
-          r.incident_id || "none"
-        } | MITRE=${(r.mitre_techniques || []).join(",")}`
-    )
-    .join("\n");
-
-  showToast(`Simulated ${res.stages_replayed} stage(s) for ${scenarioId}`);
-  if (res.incident_ids && res.incident_ids.length) {
-    state.selectedIncidentId = res.incident_ids[0];
-  }
-  await refreshOverview();
-};
-
-async function pullSplunkBatch() {
-  const tenantId = currentTenant() || "acme-corp";
-  const splQuery = document.getElementById("splunk-spl")?.value || null;
-  const res = await api("/api/splunk/pull", {
-    method: "POST",
-    body: JSON.stringify({ spl_query: splQuery, limit: 10, tenant_id: tenantId }),
-  });
-  const streamBox = document.getElementById("replay-stream-box");
-  if (streamBox) {
-    streamBox.style.display = "block";
-    streamBox.textContent =
-      `[SPLUNK:${res.mode.toUpperCase()}] Pulled ${res.events_ingested} alerts -> Incidents: ${res.incident_ids.join(", ")}\n` +
-      res.results
-        .map((r) => `  • ${r.alert_id} [${r.severity.toUpperCase()} | Risk ${r.risk_score} | ML ${r.ml_anomaly_score}] ${r.title}`)
-        .join("\n");
-  }
-  const out = document.getElementById("splunk-pull-output");
-  if (out) {
-    out.innerHTML = `<div class="code-block">${esc(
-      JSON.stringify({ mode: res.mode, fallback_note: res.fallback_note, events_ingested: res.events_ingested, incident_ids: res.incident_ids }, null, 2)
-    )}</div>`;
-  }
-  showToast(`Pulled & analyzed ${res.events_ingested} Splunk alerts!`);
-  await refreshOverview();
-}
-
-document.getElementById("btn-splunk-quick-pull")?.addEventListener("click", pullSplunkBatch);
-
-window.openIncident = function (incidentId) {
-  state.selectedIncidentId = incidentId;
-  switchTab("investigate");
-};
-
-document.getElementById("btn-reset-demo").addEventListener("click", async () => {
-  await api("/api/system/reset-demo?seed_default=true", { method: "POST" });
-  state.selectedIncidentId = null;
-  document.getElementById("replay-stream-box").style.display = "none";
-  showToast("Demo environment reset with baseline identity incident.");
-  await refreshOverview();
-});
-
-document.getElementById("btn-auto-refresh").addEventListener("click", (e) => {
-  if (state.autoRefreshTimer) {
-    clearInterval(state.autoRefreshTimer);
-    state.autoRefreshTimer = null;
-    e.target.textContent = "Auto-Refresh: OFF";
-  } else {
-    state.autoRefreshTimer = setInterval(() => refreshOverview().catch(() => {}), 15000);
-    e.target.textContent = "Auto-Refresh: ON (15s)";
-    showToast("Live 15s auto-refresh enabled.");
-  }
-});
-
-// --- TAB 2: INVESTIGATION & AI COPILOT ---
-function renderAttackGraphSvg(graph) {
-  state.lastGraph = graph;
-  const host = document.getElementById("inv-attack-graph");
-  const nodes = graph.nodes || [];
-  const edges = graph.edges || [];
-  if (nodes.length <= 1) {
-    host.innerHTML = `<div class="muted" style="padding:20px;">No entity graph edges available yet.</div>`;
-    return;
-  }
-
-  const edgeStroke = cssVar("--border-bright", "#2d426d");
-  const edgeLabelColor = cssVar("--text-muted", "#8b9ec2");
-  const nodeBg = cssVar("--graph-node-bg", "#121e38");
-  const centerBg = cssVar("--graph-center-bg", "#1e1b4b");
-  const containedBg = cssVar("--graph-contained-bg", "#0d2b1f");
-  const textColor = cssVar("--text", "#eef3fb");
-  const accentColor = cssVar("--accent", "#38bdf8");
-  const containedSub = cssVar("--low-text", "#86efac");
-
-  const w = 540;
-  const h = 250;
-  const cx = w / 2;
-  const cy = h / 2;
-  const centerNode = nodes[0];
-  const outer = nodes.slice(1);
-  const pos = { [centerNode.id]: { x: cx, y: cy } };
-
-  outer.forEach((n, idx) => {
-    const angle = (idx / outer.length) * Math.PI * 2 - Math.PI / 2;
-    const rx = 185;
-    const ry = 88;
-    pos[n.id] = { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
-  });
-
-  const isContained = (st) => ["locked", "isolated", "quarantined", "sinkholed", "blocked", "contained", "resolved"].includes(st);
-
-  const edgeSvg = edges
-    .map((e) => {
-      const a = pos[e.source];
-      const b = pos[e.target];
-      if (!a || !b) return "";
-      const mx = (a.x + b.x) / 2;
-      const my = (a.y + b.y) / 2;
-      return `<g>
-        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${edgeStroke}" stroke-width="1.6" stroke-dasharray="4 3"/>
-        <text x="${mx.toFixed(1)}" y="${(my - 3).toFixed(1)}" text-anchor="middle" fill="${edgeLabelColor}" font-size="8.5">${esc(e.label)}</text>
-      </g>`;
-    })
-    .join("");
-
-  const nodeSvg = nodes
-    .map((n, idx) => {
-      const p = pos[n.id];
-      const contained = isContained(n.status);
-      const fill = idx === 0 ? centerBg : contained ? containedBg : nodeBg;
-      const stroke = idx === 0 ? "#ef4444" : contained ? "#22c55e" : accentColor;
-      const labelShort = n.label.length > 22 ? n.label.slice(0, 20) + ".." : n.label;
-      return `<g>
-        <title>${esc(n.kind)}: ${esc(n.label)} (${esc(n.status)})</title>
-        <rect x="${(p.x - 62).toFixed(1)}" y="${(p.y - 18).toFixed(1)}" width="124" height="36" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>
-        <text x="${p.x.toFixed(1)}" y="${(p.y - 2).toFixed(1)}" text-anchor="middle" fill="${textColor}" font-size="9.5" font-weight="700">${esc(labelShort)}</text>
-        <text x="${p.x.toFixed(1)}" y="${(p.y + 10).toFixed(1)}" text-anchor="middle" fill="${contained ? containedSub : edgeLabelColor}" font-size="8">${esc(n.sublabel)} · ${esc(n.status.toUpperCase())}</text>
-      </g>`;
-    })
-    .join("");
-
-  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:245px;display:block;">${edgeSvg}${nodeSvg}</svg>`;
-}
-
-async function loadInvestigationTab() {
-  const incidents = await api("/api/incidents");
-  state.incidents = incidents;
-  const sel = document.getElementById("inv-incident-select");
-  if (!incidents.length) {
-    sel.innerHTML = `<option value="">No incidents</option>`;
-    document.getElementById("inv-title").textContent = "No active incidents";
-    return;
-  }
-  if (!state.selectedIncidentId || !incidents.some((i) => i.id === state.selectedIncidentId)) {
-    state.selectedIncidentId = incidents[0].id;
-  }
-  sel.innerHTML = incidents
-    .map(
-      (i) =>
-        `<option value="${esc(i.id)}" ${i.id === state.selectedIncidentId ? "selected" : ""}>${esc(
-          i.id
-        )} — [${esc(i.severity.toUpperCase())}] ${esc(i.title)}</option>`
-    )
-    .join("");
-  await renderIncidentDetail(state.selectedIncidentId);
-}
-
-document.getElementById("inv-incident-select").addEventListener("change", async (e) => {
-  state.selectedIncidentId = e.target.value;
-  if (state.selectedIncidentId) await renderIncidentDetail(state.selectedIncidentId);
-});
-
-async function renderIncidentDetail(incidentId) {
-  const [data, graph] = await Promise.all([
-    api(`/api/incidents/${incidentId}`),
-    api(`/api/incidents/${incidentId}/graph`),
-  ]);
-  const inc = data.incident;
-  document.getElementById("inv-title").innerHTML = `${esc(inc.id)}: ${esc(inc.title)} ${sevBadge(inc.severity)} ${statusPill(inc.status)}`;
-  document.getElementById("inv-meta").textContent = `Category: ${inc.category} | Risk Score: ${inc.risk_score}/100 | MITRE Chain: ${(inc.mitre_chain || []).join(" -> ")}`;
-  document.getElementById("inv-entities").textContent = JSON.stringify(inc.entities, null, 2);
-
-  renderAttackGraphSvg(graph);
-
-  document.getElementById("inv-timeline").innerHTML = data.alerts
-    .map(
-      (a) => `
-      <div class="timeline-item">
-        <div style="display:flex;justify-content:space-between;gap:8px;">
-          <strong>${esc(a.title)}</strong>
-          <span>${sevBadge(a.severity)}</span>
+      (a) => `<div class="timeline-item">
+        <div style="display:flex;justify-content:space-between;gap:6px;">
+          <strong style="font-size:12px;">${esc(a.title)}</strong>${sevBadge(a.severity)}
         </div>
-        <div class="muted mono">${esc(a.id)} · source=${esc(a.source)} · MITRE=[${esc((a.mitre_techniques || []).join(", "))}]</div>
-        <div style="font-size:12.5px;margin-top:4px;">${esc(a.ai_triage_summary)}</div>
-        <details style="margin-top:6px;">
-          <summary class="muted" style="cursor:pointer;">View Raw Telemetry &amp; IOC Matches</summary>
-          <pre class="code-block" style="margin-top:6px;">${esc(JSON.stringify({ raw_log: a.raw_log, ioc_matches: a.ioc_matches }, null, 2))}</pre>
-        </details>
+        <div class="muted mono">${esc(a.id)} · ${esc(a.source)} · ${fmtTime(a.created_at)}</div>
       </div>`
     )
-    .join("");
+    .join("") || `<div class="muted">No events recorded.</div>`;
 
-  const brief = inc.ai_brief || {};
-  document.getElementById("inv-ai-provider").textContent = brief.generated_by || "";
-  const cmds = (brief.containment_commands || []).join("\n");
-  const obsFacts = brief.observed_facts || [];
-  const ragCites = brief.rag_citations || [];
-  document.getElementById("inv-ai-brief").innerHTML = `
-    <p style="margin:0 0 8px;"><strong>Executive Summary:</strong> ${esc(brief.executive_summary || "N/A")}</p>
-    ${
-      obsFacts.length
-        ? `<div style="margin-bottom:8px;"><strong>Observed Facts (Evidence Grounded):</strong><ul style="margin:4px 0;padding-left:18px;">${obsFacts
-            .map((f) => `<li class="mono" style="font-size:11.5px;">${esc(f)}</li>`)
-            .join("")}</ul></div>`
-        : ""
-    }
-    <p style="margin:0 0 8px;"><strong>Hypothesis:</strong> ${esc(brief.root_cause_hypothesis || "N/A")}</p>
-    <div><strong>Recommended Actions (Requires Human Approval):</strong>
-      <ul style="margin:4px 0 8px;padding-left:18px;">
-        ${(brief.recommended_actions || []).map((x) => `<li>${esc(x)}</li>`).join("")}
-      </ul>
-    </div>
-    ${
-      ragCites.length
-        ? `<details style="margin:8px 0;"><summary class="muted" style="cursor:pointer;">RAG Knowledge Base &amp; Splunk SPL Citations (${ragCites.length})</summary>${ragCites
-            .map(
-              (c) =>
-                `<div class="card" style="padding:8px;margin-top:6px;"><strong>${esc(c.doc_id)}: ${esc(
-                  c.title
-                )}</strong><div class="muted" style="margin:3px 0;">${esc(c.guidance)}</div><div class="code-block">${esc(
-                  c.spl_query
-                )}</div></div>`
-            )
-            .join("")}</details>`
-        : ""
-    }
-    ${cmds ? `<div class="code-block">${esc(cmds)}</div>` : ""}
-  `;
+  // Top Alert Sources & Hosts
+  const hostCounts = {};
+  (dash.recent_alerts || []).forEach((a) => {
+    const key = a.hostname || a.src_ip || a.source;
+    hostCounts[key] = (hostCounts[key] || 0) + 1;
+  });
+  const topHosts = Object.entries(hostCounts).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  document.getElementById("ov-top-sources").innerHTML = topHosts.length
+    ? topHosts
+        .map(
+          ([name, cnt]) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+            <span class="mono">${esc(name)}</span><span class="badge sev-info">${cnt} alerts</span>
+          </div>`
+        )
+        .join("")
+    : `<div class="muted">No sources yet.</div>`;
 
-  const recPbs = data.recommended_playbooks || [];
-  document.getElementById("inv-soar-actions").innerHTML = recPbs
+  // System Health (F)
+  document.getElementById("ov-system-health").innerHTML = ints
+    .filter((i) => ["splunk-enterprise", "openai-gemini-api", "mitre-attack", "threat-feeds"].includes(i.id))
     .map(
-      (pb) => `
-      <button class="btn btn-sm" onclick="triggerIncidentPlaybook('${esc(pb.id)}', '${esc(inc.id)}', 'dry_run')">
-        Dry-Run: ${esc(pb.name)}
-      </button>
-      <button class="btn btn-danger btn-sm" onclick="approveAndRunPlaybook('${esc(pb.id)}', '${esc(inc.id)}')">
-        Human-Approve &amp; Execute: ${esc(pb.id)}
-      </button>`
+      (i) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);">
+        <span>${esc(i.name)}</span>${stPill(i.status)}
+      </div>`
     )
-    .join("");
+    .join("") +
+    `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;">
+      <span>ML Anomaly Engine (IsolationForest)</span>${stPill("active")}
+    </div>`;
 
-  const runs = data.playbook_runs || [];
-  document.getElementById("inv-soar-output").innerHTML = runs.length
-    ? `<div class="code-block">${esc(
-        runs[0].steps_log.map((s) => `[Step ${s.step}] ${s.action} -> ${s.target} => ${s.result}`).join("\n")
-      )}</div>`
-    : "";
-}
-
-window.approveAndRunPlaybook = async function (playbookId, incidentId) {
-  const res = await api(`/api/playbooks/${playbookId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ incident_id: incidentId, approved_by: "Tier-2 SOC Lead", note: "Analyst verified evidence & approved" }),
-  });
-  showToast(`Approved & executed ${res.playbook_id}!`);
-  await renderIncidentDetail(incidentId);
-  await refreshOverview();
-};
-
-window.triggerIncidentPlaybook = async function (playbookId, incidentId, mode) {
-  const res = await api("/api/playbooks/run", {
-    method: "POST",
-    body: JSON.stringify({ playbook_id: playbookId, incident_id: incidentId, mode }),
-  });
-  showToast(`Playbook ${res.playbook_id} (${res.mode}) completed!`);
-  await renderIncidentDetail(incidentId);
-  await refreshOverview();
-};
-
-document.getElementById("btn-run-ai-brief").addEventListener("click", async () => {
-  if (!state.selectedIncidentId) return;
-  showToast("Running AI deep analysis...");
-  await api("/api/ai/investigate", {
-    method: "POST",
-    body: JSON.stringify({ incident_id: state.selectedIncidentId }),
-  });
-  await renderIncidentDetail(state.selectedIncidentId);
-  showToast("AI Investigation Brief updated.");
-});
-
-document.getElementById("btn-export-report").addEventListener("click", async () => {
-  if (!state.selectedIncidentId) return;
-  const report = await api(`/api/incidents/${state.selectedIncidentId}/export`);
-  const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${state.selectedIncidentId}-forensics-report.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  showToast(`Exported ${state.selectedIncidentId} forensics report.`);
-});
-
-document.getElementById("btn-mark-investigating").addEventListener("click", async () => {
-  if (!state.selectedIncidentId) return;
-  await api(`/api/incidents/${state.selectedIncidentId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status: "investigating" }),
-  });
-  await renderIncidentDetail(state.selectedIncidentId);
-  await refreshOverview();
-});
-
-document.getElementById("btn-mark-resolved").addEventListener("click", async () => {
-  if (!state.selectedIncidentId) return;
-  await api(`/api/incidents/${state.selectedIncidentId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status: "resolved" }),
-  });
-  await renderIncidentDetail(state.selectedIncidentId);
-  await refreshOverview();
-});
-
-async function sendCopilotMessage(question) {
-  if (!question.trim()) return;
-  const chat = document.getElementById("copilot-chat");
-  chat.innerHTML += `<div class="chat-msg chat-user">${esc(question)}</div>`;
-  chat.scrollTop = chat.scrollHeight;
-  const res = await api("/api/ai/chat", {
-    method: "POST",
-    body: JSON.stringify({ incident_id: state.selectedIncidentId, question }),
-  });
-  chat.innerHTML += `<div class="chat-msg chat-ai"><div class="muted mono" style="margin-bottom:4px;">${esc(res.provider)}</div>${esc(res.answer)}</div>`;
-  chat.scrollTop = chat.scrollHeight;
-}
-
-document.getElementById("btn-copilot-send").addEventListener("click", () => {
-  const inp = document.getElementById("copilot-input");
-  const q = inp.value;
-  inp.value = "";
-  sendCopilotMessage(q);
-});
-document.getElementById("copilot-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("btn-copilot-send").click();
-});
-document.querySelectorAll(".copilot-prompt").forEach((b) => {
-  b.addEventListener("click", () => sendCopilotMessage(b.dataset.q));
-});
-
-// --- TAB 3: THREAT INTEL & MITRE ---
-async function loadIntelTab() {
-  const q = document.getElementById("ioc-search").value || "";
-  const t = document.getElementById("ioc-type-filter").value || "";
-  const [iocs, mitre] = await Promise.all([
-    api(`/api/iocs?search=${encodeURIComponent(q)}&ioc_type=${encodeURIComponent(t)}`),
-    api("/api/mitre"),
-  ]);
-  document.getElementById("ioc-table-body").innerHTML = iocs
+  // MITRE Overview (E)
+  document.getElementById("ov-mitre-summary").innerHTML = mitre
+    .slice(0, 5)
     .map(
-      (i) => `
-      <tr>
-        <td class="mono">${esc(i.indicator)}</td>
-        <td>${esc(i.ioc_type)}</td>
-        <td>${sevBadge(i.threat_level)}</td>
-        <td class="mono">${i.confidence}%</td>
-        <td class="muted">${esc(i.source_feed)}</td>
-        <td class="mono">${esc((i.mitre_techniques || []).join(", "))}</td>
-        <td class="mono">${i.hit_count}</td>
-        <td class="muted">${esc(i.description)}</td>
-      </tr>`
-    )
-    .join("");
-
-  document.getElementById("mitre-grid").innerHTML = mitre
-    .map(
-      (col) => `
-      <div class="mitre-col">
+      (col) => `<div class="mitre-col">
         <div class="mitre-tactic">${esc(col.tactic)}</div>
         ${col.techniques
           .map(
-            (t) => `
-            <div class="mitre-tech ${t.alert_count > 0 ? "hit-" + esc(t.max_severity) : ""}">
-              <div style="display:flex;justify-content:space-between;">
-                <span class="mono" style="font-weight:700;">${esc(t.id)}</span>
-                <span class="mono">${t.alert_count} hits</span>
-              </div>
+            (t) => `<div class="mitre-cell ${t.alert_count > 0 ? "hit-" + esc(t.max_severity) : ""}">
+              <span class="mono" style="font-weight:700;">${esc(t.id)}</span> · ${esc(t.name)} <span class="muted">(${t.alert_count})</span>
+            </div>`
+          )
+          .join("")}
+      </div>`
+    )
+    .join("");
+  applyRolePermissions();
+}
+
+document.getElementById("btn-pull-splunk-top").addEventListener("click", async () => {
+  const res = await api("/api/splunk/pull", {
+    method: "POST",
+    body: JSON.stringify({ limit: 10, tenant_id: appState.tenant || "acme-corp" }),
+  });
+  toast(`Pulled ${res.events_ingested} Splunk alerts (${res.mode})`);
+  await loadOverview();
+});
+
+document.getElementById("btn-run-all-scenarios").addEventListener("click", async () => {
+  const scns = await api("/api/scenarios");
+  for (const s of scns) {
+    await api("/api/scenarios/run", {
+      method: "POST",
+      body: JSON.stringify({ scenario_id: s.id, tenant_id: appState.tenant || "acme-corp" }),
+    });
+  }
+  toast("Simulated all 4 enterprise attack scenarios.");
+  await loadOverview();
+});
+
+document.getElementById("btn-reset-demo").addEventListener("click", () => {
+  openConfirm("Reset Lab Telemetry", "Clear all simulated alerts, incidents, and playbook runs and restore baseline demo seed?", async () => {
+    await api("/api/system/reset-demo?seed_default=true", { method: "POST" });
+    appState.selectedIncidentId = null;
+    toast("Lab data reset.");
+    await loadOverview();
+  });
+});
+
+// --- 2. SECURITY ALERTS ---
+async function loadAlertsPage() {
+  const params = new URLSearchParams();
+  if (appState.tenant) params.set("tenant_id", appState.tenant);
+  const sev = document.getElementById("al-sev").value;
+  const st = document.getElementById("al-status").value;
+  const src = document.getElementById("al-source").value.trim();
+  const q = document.getElementById("al-search").value.trim();
+  if (sev) params.set("severity", sev);
+  if (st) params.set("status", st);
+  if (src) params.set("source", src);
+  if (q) params.set("search", q);
+  params.set("sort_by", appState.alertSortBy);
+  params.set("sort_dir", appState.alertSortDir);
+
+  appState.alerts = await api(`/api/alerts?${params.toString()}`);
+  renderAlertsTable();
+}
+
+function renderAlertsTable() {
+  const total = appState.alerts.length;
+  const start = (appState.alertPage - 1) * appState.alertPageSize;
+  const slice = appState.alerts.slice(start, start + appState.alertPageSize);
+  document.getElementById("al-page-info").textContent = `Showing ${total ? start + 1 : 0}-${Math.min(start + appState.alertPageSize, total)} of ${total} alerts`;
+
+  document.getElementById("alerts-table-body").innerHTML = slice.length
+    ? slice
+        .map(
+          (a) => `<tr class="clickable" onclick="openAlertDrawer('${esc(a.id)}')">
+            <td class="mono">${esc(a.id)}</td>
+            <td class="mono muted">${fmtTime(a.created_at)}</td>
+            <td>${sevBadge(a.severity)}</td>
+            <td><strong>${esc(a.title)}</strong></td>
+            <td class="mono">${esc(a.src_ip || "-")}</td>
+            <td class="mono">${esc(a.dst_ip || "-")}</td>
+            <td class="mono">${esc(a.hostname || "-")}</td>
+            <td>${esc(a.rule_name || "-")}</td>
+            <td>${stPill(a.status)}</td>
+            <td class="muted">${esc(a.assigned_analyst || "Unassigned")}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="10" class="muted">No alerts match current filters.</td></tr>`;
+}
+
+["al-search", "al-source"].forEach((id) => document.getElementById(id).addEventListener("input", () => { appState.alertPage = 1; loadAlertsPage(); }));
+["al-sev", "al-status"].forEach((id) => document.getElementById(id).addEventListener("change", () => { appState.alertPage = 1; loadAlertsPage(); }));
+document.getElementById("al-prev").addEventListener("click", () => { if (appState.alertPage > 1) { appState.alertPage--; renderAlertsTable(); } });
+document.getElementById("al-next").addEventListener("click", () => {
+  if (appState.alertPage * appState.alertPageSize < appState.alerts.length) { appState.alertPage++; renderAlertsTable(); }
+});
+document.querySelectorAll("#page-alerts th[data-sort]").forEach((th) => {
+  th.addEventListener("click", () => {
+    const col = th.dataset.sort;
+    if (appState.alertSortBy === col) appState.alertSortDir = appState.alertSortDir === "desc" ? "asc" : "desc";
+    else { appState.alertSortBy = col; appState.alertSortDir = "desc"; }
+    loadAlertsPage();
+  });
+});
+
+window.openAlertDrawer = function (alertId) {
+  const a = appState.alerts.find((x) => x.id === alertId);
+  if (!a) return;
+  const drawer = document.getElementById("alert-drawer");
+  drawer.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <div><span class="mono muted">${esc(a.id)}</span><h2 style="margin:2px 0 0;font-size:16px;">${esc(a.title)}</h2></div>
+      <button class="btn btn-sm" onclick="document.getElementById('alert-drawer-backdrop').classList.remove('open')">Close</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      ${sevBadge(a.severity)} ${stPill(a.status)}
+      <span class="badge sev-info">Risk ${a.risk_score}/100</span>
+      <span class="badge sev-info">ML Anomaly ${a.ml_anomaly_score}/100</span>
+    </div>
+    <div class="card" style="margin-bottom:10px;">
+      <div class="card-title">AI Triage Explanation</div>
+      <p style="margin:6px 0 0;font-size:12.5px;">${esc(a.ai_triage_summary)}</p>
+    </div>
+    <div class="card" style="margin-bottom:10px;">
+      <div class="card-title">Normalized Details &amp; MITRE ATT&amp;CK</div>
+      <div class="muted" style="margin-top:4px;">Rule: ${esc(a.rule_name)} · Techniques: <span class="mono">${esc((a.mitre_techniques || []).join(", ") || "N/A")}</span></div>
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+        <button class="btn btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'investigating', 'Tier-3 SOC Lead')">Assign to Me &amp; Investigate</button>
+        <button class="btn btn-success btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'resolved', null)">Resolve</button>
+        <button class="btn btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'false_positive', null)">Mark False Positive</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Raw Log Evidence (Untrusted Input)</div>
+      <pre class="code-block" style="margin-top:6px;">${esc(JSON.stringify(a.raw_log, null, 2))}</pre>
+    </div>
+  `;
+  document.getElementById("alert-drawer-backdrop").classList.add("open");
+  applyRolePermissions();
+};
+
+window.updateAlert = async function (alertId, status, analyst) {
+  await api(`/api/alerts/${alertId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status, assigned_analyst: analyst }),
+  });
+  toast(`Alert ${alertId} updated (${status})`);
+  document.getElementById("alert-drawer-backdrop").classList.remove("open");
+  await loadAlertsPage();
+};
+
+// --- 3. INCIDENTS ---
+async function loadIncidentsPage() {
+  const st = document.getElementById("inc-status-filter").value;
+  const params = new URLSearchParams();
+  if (appState.tenant) params.set("tenant_id", appState.tenant);
+  if (st) params.set("status", st);
+  const incs = await api(`/api/incidents?${params.toString()}`);
+  appState.incidents = incs;
+  if (!appState.selectedIncidentId && incs.length) appState.selectedIncidentId = incs[0].id;
+
+  document.getElementById("incidents-table-body").innerHTML = incs.length
+    ? incs
+        .map((i) => {
+          const assets = (i.entities?.hosts || []).concat(i.entities?.users || []).slice(0, 2).join(", ") || "-";
+          return `<tr class="clickable" onclick="selectIncidentDetail('${esc(i.id)}')">
+            <td class="mono">${esc(i.id)}</td>
+            <td><strong>${esc(i.title)}</strong></td>
+            <td>${sevBadge(i.severity)}</td>
+            <td class="mono">${i.risk_score}/100</td>
+            <td class="mono muted">${esc(assets)}</td>
+            <td>${esc(i.owner || "Tier-3 SOC Lead")}</td>
+            <td class="mono muted">${fmtTime(i.created_at)}</td>
+            <td>${stPill(i.status)}</td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="8" class="muted">No incidents found.</td></tr>`;
+
+  if (appState.selectedIncidentId) await renderIncidentDetailCard(appState.selectedIncidentId);
+}
+
+document.getElementById("inc-status-filter").addEventListener("change", loadIncidentsPage);
+
+window.selectIncidentDetail = function (incId) {
+  appState.selectedIncidentId = incId;
+  renderIncidentDetailCard(incId);
+};
+
+async function renderIncidentDetailCard(incId) {
+  const host = document.getElementById("incident-detail-panel");
+  const d = await api(`/api/incidents/${incId}`);
+  const inc = d.incident;
+  const brief = inc.ai_brief || {};
+  host.innerHTML = `
+    <div class="card-head">
+      <div><span class="mono muted">${esc(inc.id)}</span> <h2 class="card-title" style="display:inline;margin-left:6px;">${esc(inc.title)}</h2></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <select class="ctl-select role-write" id="inc-lifecycle-sel" onchange="changeIncidentStatus('${esc(inc.id)}', this.value)">
+          ${["new", "investigating", "containment_pending", "contained", "resolved", "closed"]
+            .map((s) => `<option value="${s}" ${inc.status === s ? "selected" : ""}>${s.replace(/_/g, " ").toUpperCase()}</option>`)
+            .join("")}
+        </select>
+        <button class="btn btn-primary btn-sm" onclick="appState.selectedIncidentId='${esc(inc.id)}';navigateTo('investigation')">Open in AI Workspace</button>
+      </div>
+    </div>
+    <p style="margin:0 0 10px;">${esc(brief.executive_summary || "")}</p>
+    <div class="grid-2" style="margin-bottom:0;">
+      <div>
+        <div class="card-title" style="margin-bottom:6px;">Event Timeline (${d.alerts.length} alerts)</div>
+        ${d.alerts.map((a) => `<div class="timeline-item"><strong>${esc(a.title)}</strong><div class="muted mono">${esc(a.id)} · ${esc(a.source)}</div></div>`).join("")}
+      </div>
+      <div>
+        <div class="card-title" style="margin-bottom:6px;">Analyst Notes &amp; Evidence</div>
+        <div style="display:flex;gap:6px;margin-bottom:8px;">
+          <input id="inc-note-input" placeholder="Add investigation note..." />
+          <button class="btn btn-sm role-write" onclick="addIncidentNote('${esc(inc.id)}')">Add Note</button>
+        </div>
+        <pre class="code-block">${esc(JSON.stringify(inc.entities, null, 2))}</pre>
+      </div>
+    </div>
+  `;
+  applyRolePermissions();
+}
+
+window.changeIncidentStatus = async function (incId, status) {
+  await api(`/api/incidents/${incId}`, { method: "PATCH", body: JSON.stringify({ status }) });
+  toast(`Incident ${incId} -> ${status}`);
+  await loadIncidentsPage();
+};
+
+window.addIncidentNote = async function (incId) {
+  const inp = document.getElementById("inc-note-input");
+  const note = inp.value.trim();
+  if (!note) return;
+  await api(`/api/incidents/${incId}`, { method: "PATCH", body: JSON.stringify({ analyst_note: note }) });
+  inp.value = "";
+  toast("Analyst note recorded.");
+  await renderIncidentDetailCard(incId);
+};
+
+// --- 4. AI INVESTIGATION WORKSPACE ---
+async function loadInvestigationPage() {
+  const q = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
+  const incs = await api(`/api/incidents${q}`);
+  appState.incidents = incs;
+  const sel = document.getElementById("ai-inc-select");
+  if (!incs.length) {
+    sel.innerHTML = `<option value="">No active incidents</option>`;
+    return;
+  }
+  if (!appState.selectedIncidentId || !incs.some((i) => i.id === appState.selectedIncidentId)) {
+    appState.selectedIncidentId = incs[0].id;
+  }
+  sel.innerHTML = incs
+    .map((i) => `<option value="${esc(i.id)}" ${i.id === appState.selectedIncidentId ? "selected" : ""}>${esc(i.id)} — ${esc(i.title)}</option>`)
+    .join("");
+  await renderAIWorkspace(appState.selectedIncidentId);
+}
+
+document.getElementById("ai-inc-select").addEventListener("change", (e) => {
+  appState.selectedIncidentId = e.target.value;
+  if (appState.selectedIncidentId) renderAIWorkspace(appState.selectedIncidentId);
+});
+
+async function renderAIWorkspace(incId) {
+  const d = await api(`/api/incidents/${incId}`);
+  const inc = d.incident;
+  const brief = inc.ai_brief || {};
+  document.getElementById("ai-provider-label").textContent = brief.generated_by || "";
+
+  document.getElementById("ai-left-panel").innerHTML = `
+    <div style="margin-bottom:8px;">${sevBadge(inc.severity)} ${stPill(inc.status)}</div>
+    <div style="font-weight:600;margin-bottom:8px;">${esc(inc.title)}</div>
+    <div class="muted" style="margin-bottom:6px;">Related Alerts (${d.alerts.length})</div>
+    ${d.alerts.map((a) => `<div style="border-bottom:1px solid var(--border);padding:5px 0;font-size:12px;"><span class="mono">${esc(a.id)}</span> · ${esc(a.title)}</div>`).join("")}
+    <div class="muted" style="margin:10px 0 4px;">Affected Assets &amp; Identities</div>
+    <pre class="code-block">${esc(JSON.stringify(inc.entities, null, 2))}</pre>
+  `;
+
+  const obs = brief.verified_observations || brief.observed_facts || [];
+  const con = brief.analytical_conclusions || [];
+  const hyp = brief.unverified_hypotheses || (brief.root_cause_hypothesis ? [brief.root_cause_hypothesis] : []);
+  const cites = brief.rag_citations || [];
+
+  document.getElementById("ai-findings-panel").innerHTML = `
+    <div style="margin-bottom:10px;">
+      <div style="font-weight:700;color:var(--success);font-size:12px;">1. VERIFIED OBSERVATIONS (Evidence Cited)</div>
+      <ul style="margin:4px 0;padding-left:18px;">${obs.map((o) => `<li class="mono" style="font-size:11.5px;">${esc(o)}</li>`).join("") || "<li>None</li>"}</ul>
+    </div>
+    <div style="margin-bottom:10px;">
+      <div style="font-weight:700;color:var(--accent);font-size:12px;">2. ANALYTICAL CONCLUSIONS</div>
+      <ul style="margin:4px 0;padding-left:18px;">${con.map((c) => `<li>${esc(c)}</li>`).join("") || `<li>${esc(brief.executive_summary || "")}</li>`}</ul>
+    </div>
+    <div style="margin-bottom:10px;">
+      <div style="font-weight:700;color:var(--warning);font-size:12px;">3. UNVERIFIED HYPOTHESES (Requires Verification)</div>
+      <ul style="margin:4px 0;padding-left:18px;">${hyp.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>
+    </div>
+    <div>
+      <div style="font-weight:700;font-size:12px;margin-bottom:4px;">MITRE Techniques &amp; RAG Splunk Citations</div>
+      <div class="mono" style="margin-bottom:6px;">${esc((inc.mitre_chain || []).join(", ") || "None")}</div>
+      ${cites.map((c) => `<div style="border-top:1px solid var(--border);padding:6px 0;"><strong>${esc(c.doc_id)}: ${esc(c.title)}</strong><div class="code-block" style="margin-top:4px;">${esc(c.spl_query)}</div></div>`).join("")}
+    </div>
+  `;
+
+  const checklist = brief.checklist || [];
+  const pb = (d.recommended_playbooks || [])[0];
+  document.getElementById("ai-right-panel").innerHTML = `
+    <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span>Risk Score</span><strong class="mono">${inc.risk_score}/100</strong></div>
+    <div style="display:flex;justify-content:space-between;margin-bottom:12px;"><span>AI Confidence</span><strong class="mono">${brief.confidence_score || 82}%</strong></div>
+    <div style="font-weight:700;font-size:12px;margin-bottom:6px;">Recommended Actions</div>
+    <ul style="margin:0 0 12px;padding-left:18px;font-size:12px;">${(brief.recommended_actions || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+    <div style="font-weight:700;font-size:12px;margin-bottom:6px;">Investigation Checklist</div>
+    ${checklist.map((c) => `<div style="font-size:12px;padding:3px 0;">${c.done ? "☑" : "☐"} ${esc(c.step)}</div>`).join("")}
+    ${pb ? `<button class="btn btn-danger btn-sm role-write" style="width:100%;margin-top:12px;" onclick="requestPlaybookApproval('${esc(pb.id)}', '${esc(inc.id)}', '${esc(pb.name)}')">Approve &amp; Run ${esc(pb.id)}</button>` : ""}
+  `;
+  applyRolePermissions();
+}
+
+document.querySelectorAll(".ai-act-btn").forEach((b) => {
+  b.addEventListener("click", async () => {
+    if (!appState.selectedIncidentId) return;
+    await api(`/api/investigate/${appState.selectedIncidentId}`, {
+      method: "POST",
+      body: JSON.stringify({ incident_id: appState.selectedIncidentId, action: b.dataset.action }),
+    });
+    toast(`AI action '${b.dataset.action}' completed.`);
+    await renderAIWorkspace(appState.selectedIncidentId);
+  });
+});
+
+document.getElementById("btn-ai-export-report").addEventListener("click", async () => {
+  if (!appState.selectedIncidentId) return;
+  const rpt = await api(`/api/incidents/${appState.selectedIncidentId}/export`);
+  const blob = new Blob([JSON.stringify(rpt, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${appState.selectedIncidentId}-investigation-report.json`;
+  a.click();
+  toast("Incident report exported.");
+});
+
+async function sendAIChat() {
+  const inp = document.getElementById("ai-chat-input");
+  const q = inp.value.trim();
+  if (!q) return;
+  inp.value = "";
+  const box = document.getElementById("ai-chat-box");
+  box.innerHTML += `<div class="chat-msg chat-user">${esc(q)}</div>`;
+  const res = await api("/api/ai/chat", { method: "POST", body: JSON.stringify({ incident_id: appState.selectedIncidentId, question: q }) });
+  box.innerHTML += `<div class="chat-msg chat-ai"><div class="muted mono">${esc(res.provider)}</div>${esc(res.answer)}</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+document.getElementById("btn-ai-chat-send").addEventListener("click", sendAIChat);
+document.getElementById("ai-chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendAIChat(); });
+
+// --- 5. THREAT INTEL ---
+async function loadIntelPage() {
+  const q = document.getElementById("ti-search").value.trim();
+  const iocs = await api(`/api/threat-intelligence?search=${encodeURIComponent(q)}`);
+  document.getElementById("ti-table-body").innerHTML = iocs
+    .map(
+      (i) => `<tr>
+        <td class="mono">${esc(i.indicator)}</td><td>${esc(i.ioc_type)}</td><td>${sevBadge(i.threat_level)}</td>
+        <td class="mono">${i.confidence}%</td><td>${esc(i.source_feed)}</td>
+        <td class="mono muted">${fmtTime(i.first_seen)}</td><td class="mono muted">${fmtTime(i.last_seen)}</td>
+        <td class="mono">${esc((i.mitre_techniques || []).join(", "))}</td>
+      </tr>`
+    )
+    .join("");
+}
+document.getElementById("ti-search").addEventListener("input", loadIntelPage);
+document.getElementById("btn-ti-enrich").addEventListener("click", async () => {
+  const q = document.getElementById("ti-enrich-input").value.trim();
+  if (!q) return;
+  const r = await api("/api/iocs/enrich", { method: "POST", body: JSON.stringify({ query: q }) });
+  document.getElementById("ti-enrich-out").innerHTML = `<pre class="code-block">${esc(JSON.stringify(r.results, null, 2))}</pre>`;
+});
+document.getElementById("btn-ti-add").addEventListener("click", async () => {
+  const ind = document.getElementById("ti-new-ind").value.trim();
+  if (!ind) return;
+  await api("/api/iocs", {
+    method: "POST",
+    body: JSON.stringify({
+      indicator: ind,
+      ioc_type: document.getElementById("ti-new-type").value,
+      threat_level: document.getElementById("ti-new-sev").value,
+      description: document.getElementById("ti-new-desc").value.trim(),
+    }),
+  });
+  document.getElementById("ti-new-ind").value = "";
+  toast(`Added IOC ${ind}`);
+  loadIntelPage();
+});
+
+// --- 6. DETECTION RULES ---
+async function loadRulesPage() {
+  const rules = await api("/api/detection-rules");
+  document.getElementById("rules-table-body").innerHTML = rules
+    .map(
+      (r) => `<tr>
+        <td class="mono">${esc(r.id)}</td><td><strong>${esc(r.name)}</strong><div class="muted">${esc(r.description)}</div></td>
+        <td>${esc(r.category)}</td><td>${sevBadge(r.severity)}</td>
+        <td class="mono">${esc((r.mitre_techniques || []).join(", "))}</td>
+        <td class="mono">${r.hit_count}</td>
+        <td><code class="mono" style="font-size:11px;">${esc(r.spl_query)}</code></td>
+        <td><button class="btn btn-sm role-write" onclick="toggleRule('${esc(r.id)}', ${!r.enabled})">${r.enabled ? "Enabled" : "Disabled"}</button></td>
+      </tr>`
+    )
+    .join("");
+  applyRolePermissions();
+}
+window.toggleRule = async function (id, enabled) {
+  await api(`/api/detection-rules/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+  toast(`Rule ${id} ${enabled ? "enabled" : "disabled"}`);
+  loadRulesPage();
+};
+
+// --- 7. MITRE ATT&CK ---
+async function loadMitrePage() {
+  const mitre = await api("/api/mitre/techniques");
+  document.getElementById("mitre-full-matrix").innerHTML = mitre
+    .map(
+      (col) => `<div class="mitre-col">
+        <div class="mitre-tactic">${esc(col.tactic)}</div>
+        ${col.techniques
+          .map(
+            (t) => `<div class="mitre-cell ${t.alert_count > 0 ? "hit-" + esc(t.max_severity) : ""}">
+              <div style="display:flex;justify-content:space-between;"><strong class="mono">${esc(t.id)}</strong><span class="mono">${t.alert_count}</span></div>
               <div style="margin-top:2px;">${esc(t.name)}</div>
             </div>`
           )
@@ -799,321 +733,234 @@ async function loadIntelTab() {
     .join("");
 }
 
-document.getElementById("ioc-search").addEventListener("input", () => loadIntelTab());
-document.getElementById("ioc-type-filter").addEventListener("change", () => loadIntelTab());
+// --- 8. RESPONSE PLAYBOOKS ---
+window.requestPlaybookApproval = function (pbId, incId, pbName) {
+  openConfirm(
+    `Human Approval Required: ${pbName}`,
+    `You are about to execute high-impact containment playbook ${pbId} against incident ${incId || "standalone"}. Confirm authorization?`,
+    async () => {
+      if (incId) {
+        await api(`/api/playbooks/${pbId}/approve`, {
+          method: "POST",
+          body: JSON.stringify({ incident_id: incId, approved_by: "Tier-3 SOC Lead", note: "Approved via UI modal" }),
+        });
+      } else {
+        await api("/api/playbooks/run", { method: "POST", body: JSON.stringify({ playbook_id: pbId, mode: "simulate_live" }) });
+      }
+      toast(`Approved & executed ${pbId}`);
+      if (appState.page === "playbooks") loadPlaybooksPage();
+      if (appState.page === "investigation" && incId) renderAIWorkspace(incId);
+    }
+  );
+};
 
-document.getElementById("btn-enrich").addEventListener("click", async () => {
-  const query = document.getElementById("enrich-input").value.trim();
-  if (!query) return;
-  const res = await api("/api/iocs/enrich", { method: "POST", body: JSON.stringify({ query }) });
-  document.getElementById("enrich-results").innerHTML = res.results.length
-    ? res.results
-        .map(
-          (r) => `
-          <div class="card" style="padding:10px;margin-bottom:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong class="mono">${esc(r.indicator)} (${esc(r.ioc_type)})</strong>
-              <span>${sevBadge(r.threat_level)} · <strong>${esc(r.verdict.toUpperCase())}</strong> (${r.confidence}%)</span>
-            </div>
-            <div class="muted" style="margin-top:4px;">${esc(r.description)}</div>
-            <div class="mono muted" style="margin-top:4px;">Context: ${esc(JSON.stringify(r.context))}</div>
-          </div>`
-        )
-        .join("")
-    : `<div class="muted">No extractable indicators found in input.</div>`;
-});
-
-document.getElementById("btn-add-ioc").addEventListener("click", async () => {
-  const indicator = document.getElementById("new-ioc-val").value.trim();
-  if (!indicator) return showToast("Enter an indicator first.");
-  await api("/api/iocs", {
-    method: "POST",
-    body: JSON.stringify({
-      indicator,
-      ioc_type: document.getElementById("new-ioc-type").value,
-      threat_level: document.getElementById("new-ioc-sev").value,
-      tags: document.getElementById("new-ioc-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
-      mitre_techniques: document.getElementById("new-ioc-mitre").value.split(",").map((s) => s.trim()).filter(Boolean),
-      description: document.getElementById("new-ioc-desc").value.trim(),
-    }),
-  });
-  document.getElementById("new-ioc-val").value = "";
-  showToast(`IOC ${indicator} saved.`);
-  loadIntelTab();
-});
-
-// --- TAB 4: SOAR PLAYBOOKS & AUDIT ---
-async function loadSoarTab() {
-  const [pbData, incs, audits] = await Promise.all([
-    api("/api/playbooks"),
-    api("/api/incidents"),
-    api("/api/audit"),
-  ]);
-  state.playbooks = pbData.playbooks;
-
-  const sel = document.getElementById("soar-target-incident");
+async function loadPlaybooksPage() {
+  const [data, incs] = await Promise.all([api("/api/playbooks"), api("/api/incidents")]);
+  const sel = document.getElementById("pb-target-inc");
   sel.innerHTML = incs.length
     ? incs.map((i) => `<option value="${esc(i.id)}">${esc(i.id)} — ${esc(i.title)}</option>`).join("")
-    : `<option value="">(No open incidents — standalone simulation)</option>`;
+    : `<option value="">Standalone Simulation</option>`;
 
-  document.getElementById("playbooks-grid").innerHTML = pbData.playbooks
+  document.getElementById("pb-cards-grid").innerHTML = data.playbooks
     .map(
-      (pb) => `
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="badge sev-info">${esc(pb.trigger_category)}</span>
-          <span class="mono muted">${esc(pb.id)}</span>
-        </div>
-        <div style="font-weight:700;margin-top:6px;">${esc(pb.name)}</div>
-        <div class="muted" style="margin:4px 0 8px;">${esc(pb.description)}</div>
-        <div class="switch-row">
-          <label><input type="checkbox" ${pb.enabled ? "checked" : ""} onchange="togglePlaybookFlag('${esc(pb.id)}', 'enabled', this.checked)" /> Enabled</label>
-          <label><input type="checkbox" ${pb.auto_execute ? "checked" : ""} onchange="togglePlaybookFlag('${esc(pb.id)}', 'auto_execute', this.checked)" /> Auto-Execute</label>
-        </div>
-        <ol style="padding-left:18px;margin:0 0 12px;font-size:12px;">
-          ${pb.steps.map((s) => `<li>${esc(s.action)}</li>`).join("")}
-        </ol>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-sm" onclick="runSoarFromTab('${esc(pb.id)}', 'dry_run')">Dry-Run</button>
-          <button class="btn btn-danger btn-sm" onclick="runSoarFromTab('${esc(pb.id)}', 'simulate_live')">Execute Containment</button>
+      (pb) => `<div class="card">
+        <div style="display:flex;justify-content:space-between;"><span class="badge sev-info">${esc(pb.trigger_category)}</span><span class="mono muted">${esc(pb.id)}</span></div>
+        <h3 style="margin:6px 0 4px;font-size:14px;">${esc(pb.name)}</h3>
+        <div class="muted" style="margin-bottom:8px;">${esc(pb.description)}</div>
+        <ol style="margin:0 0 10px;padding-left:18px;font-size:12px;">${pb.steps.map((s) => `<li>${esc(s.action)}</li>`).join("")}</ol>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-sm" onclick="dryRunPlaybook('${esc(pb.id)}')">Dry-Run</button>
+          <button class="btn btn-danger btn-sm role-write" onclick="requestPlaybookApproval('${esc(pb.id)}', document.getElementById('pb-target-inc').value, '${esc(pb.name)}')">Approve &amp; Execute</button>
         </div>
       </div>`
     )
     .join("");
 
-  document.getElementById("playbook-runs-list").innerHTML = pbData.runs.length
-    ? pbData.runs
+  document.getElementById("pb-history-list").innerHTML = data.runs.length
+    ? data.runs.map((r) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;">
+        <div style="display:flex;justify-content:space-between;"><strong>${esc(r.playbook_name)}</strong>${stPill(r.mode === "simulate_live" ? "contained" : "investigating")}</div>
+        <div class="muted mono">${esc(r.id)} · Target=${esc(r.incident_id || "standalone")} · ${fmtTime(r.executed_at)}</div>
+      </div>`).join("")
+    : `<div class="muted">No playbook executions recorded yet.</div>`;
+  applyRolePermissions();
+}
+
+window.dryRunPlaybook = async function (pbId) {
+  const incId = document.getElementById("pb-target-inc").value || null;
+  await api("/api/playbooks/run", { method: "POST", body: JSON.stringify({ playbook_id: pbId, incident_id: incId, mode: "dry_run" }) });
+  toast(`Dry-run completed for ${pbId}`);
+  loadPlaybooksPage();
+};
+
+// --- 9. ASSETS & ENDPOINTS ---
+async function loadAssetsPage() {
+  const assets = await api("/api/assets");
+  document.getElementById("assets-table-body").innerHTML = assets.length
+    ? assets
         .map(
-          (r) => `
-          <div style="border-bottom:1px solid var(--border);padding:8px 0;">
-            <div style="display:flex;justify-content:space-between;">
-              <strong>${esc(r.playbook_name)}</strong>
-              ${statusPill(r.mode === "simulate_live" ? "contained" : "investigating")}
-            </div>
-            <div class="muted mono">${esc(r.id)} · Target=${esc(r.incident_id || "standalone")} · ${esc(r.mode)}</div>
-            <pre class="code-block" style="margin-top:6px;">${esc(
-              r.steps_log.map((s) => `[${s.step}] ${s.action} (${s.target}) -> ${s.result}`).join("\n")
-            )}</pre>
-          </div>`
+          (a) => `<tr>
+            <td class="mono"><strong>${esc(a.display_name)}</strong></td>
+            <td>${esc(a.entity_type)}</td>
+            <td>${stPill(a.status)}</td>
+            <td class="mono">${a.alert_count}</td>
+            <td class="mono">${a.peak_risk}/100</td>
+            <td class="mono muted">${fmtTime(a.updated_at)}</td>
+          </tr>`
         )
         .join("")
-    : `<div class="muted">No playbook runs recorded yet.</div>`;
+    : `<tr><td colspan="6" class="muted">No tracked assets yet.</td></tr>`;
+}
 
-  document.getElementById("audit-body").innerHTML = audits
+// --- 10. INTEGRATIONS ---
+async function loadIntegrationsPage() {
+  const [ints, sp] = await Promise.all([api("/api/integrations/status"), api("/api/splunk/config")]);
+  document.getElementById("integrations-grid").innerHTML = ints
     .map(
-      (a) => `
-      <tr>
-        <td class="mono">${esc(a.actor)}</td>
-        <td class="mono">${esc(a.action)}</td>
-        <td class="mono">${esc(a.target)}</td>
-        <td class="muted">${esc(a.details)}</td>
-      </tr>`
+      (i) => `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>${esc(i.name)}</strong>${stPill(i.status)}
+        </div>
+        <div class="muted" style="margin:6px 0;">${esc(i.details)}</div>
+        <div class="mono muted" style="font-size:11px;">Category: ${esc(i.category)} · Sync: ${fmtTime(i.last_sync)}</div>
+      </div>`
     )
     .join("");
+  document.getElementById("int-sp-mode").value = sp.mode;
+  document.getElementById("int-sp-url").value = sp.base_url;
+  document.getElementById("int-sp-index").value = sp.default_index;
+  document.getElementById("int-sp-spl").value = sp.spl_query;
+  applyRolePermissions();
 }
 
-window.togglePlaybookFlag = async function (pbId, field, value) {
-  await api(`/api/playbooks/${pbId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ [field]: value }),
-  });
-  showToast(`Playbook ${pbId} ${field}=${value}`);
-  await refreshOverview();
-};
-
-window.runSoarFromTab = async function (pbId, mode) {
-  const incId = document.getElementById("soar-target-incident").value || null;
-  await api("/api/playbooks/run", {
-    method: "POST",
-    body: JSON.stringify({ playbook_id: pbId, incident_id: incId, mode }),
-  });
-  showToast(`Executed ${pbId} (${mode})`);
-  await loadSoarTab();
-  await refreshOverview();
-};
-
-// --- TAB 5: AI SETTINGS & LOG INGESTION ---
-const LOG_PRESETS = {
-  okta: {
-    source: "okta",
-    payload: {
-      event_type: "user.session.start",
-      user: "alex.mercer@acme-corp.io",
-      src_ip: "91.214.124.88",
-      geo_distance_km: 8400,
-      travel_minutes: 10,
-      impossible_travel: true,
-      outcome: "SUCCESS",
-    },
-  },
-  edr: {
-    source: "crowdstrike",
-    payload: {
-      event_type: "process_rollup2",
-      user: "finance.admin@acme-corp.io",
-      host: "WS-EXEC-09",
-      parent_process: "winword.exe",
-      process: "powershell.exe -EncodedCommand ZQBjAGgAbwAgAC0A",
-      command_line: "vssadmin.exe delete shadows /all /quiet",
-      remote_ip: "45.142.212.61",
-    },
-  },
-  cloud: {
-    source: "aws_cloudtrail",
-    payload: {
-      eventName: "GetObject",
-      iam_user: "ci-deploy-bot",
-      s3_bucket: "corp-payroll-exports",
-      objects_downloaded: 3100,
-      src_ip: "185.220.101.47",
-    },
-  },
-};
-
-function applyPreset(name) {
-  const p = LOG_PRESETS[name];
-  document.getElementById("ingest-source").value = p.source;
-  document.getElementById("ingest-payload").value = JSON.stringify(p.payload, null, 2);
-}
-document.querySelectorAll(".preset-log").forEach((b) => {
-  b.addEventListener("click", () => applyPreset(b.dataset.preset));
-});
-applyPreset("edr");
-
-async function loadSettingsTab() {
-  const [cfg, sp] = await Promise.all([api("/api/settings/llm"), api("/api/splunk/config")]);
-  document.getElementById("llm-provider").value = cfg.provider;
-  document.getElementById("llm-model").value = cfg.model;
-  document.getElementById("llm-endpoint").value = cfg.endpoint_url || "";
-  document.getElementById("llm-status-msg").textContent = cfg.has_api_key
-    ? `API Key configured (${cfg.api_key_preview})`
-    : "No remote API key stored (Local Fallback active if needed)";
-
-  document.getElementById("splunk-mode").value = sp.mode;
-  document.getElementById("splunk-url").value = sp.base_url;
-  document.getElementById("splunk-index").value = sp.default_index;
-  document.getElementById("splunk-spl").value = sp.spl_query;
-  document.getElementById("splunk-status-msg").textContent = sp.has_token
-    ? `Token stored (${sp.token_preview})`
-    : `Mode: ${sp.mode.toUpperCase()}`;
-}
-
-document.getElementById("btn-save-splunk")?.addEventListener("click", async () => {
-  const res = await api("/api/splunk/config", {
+document.getElementById("btn-int-save-splunk").addEventListener("click", async () => {
+  await api("/api/splunk/config", {
     method: "PUT",
     body: JSON.stringify({
-      mode: document.getElementById("splunk-mode").value,
-      base_url: document.getElementById("splunk-url").value,
-      default_index: document.getElementById("splunk-index").value,
-      spl_query: document.getElementById("splunk-spl").value,
+      mode: document.getElementById("int-sp-mode").value,
+      base_url: document.getElementById("int-sp-url").value,
+      default_index: document.getElementById("int-sp-index").value,
+      spl_query: document.getElementById("int-sp-spl").value,
       verify_ssl: false,
-      api_token: document.getElementById("splunk-token").value || null,
+      api_token: document.getElementById("int-sp-token").value || null,
     }),
   });
-  document.getElementById("splunk-token").value = "";
-  showToast(`Splunk collector saved (${res.mode})`);
-  await loadSettingsTab();
+  document.getElementById("int-sp-token").value = "";
+  toast("Splunk integration saved.");
+  loadIntegrationsPage();
 });
 
-document.getElementById("btn-pull-splunk")?.addEventListener("click", pullSplunkBatch);
+document.getElementById("btn-int-pull-splunk").addEventListener("click", async () => {
+  const r = await api("/api/splunk/pull", { method: "POST", body: JSON.stringify({ limit: 10, tenant_id: appState.tenant || "acme-corp" }) });
+  toast(`Splunk sync ingested ${r.events_ingested} alerts (${r.mode})`);
+  loadIntegrationsPage();
+});
+
+// --- 11. REPORTS & ANALYTICS ---
+async function loadReportsPage() {
+  const q = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
+  const r = await api(`/api/reports${q}`);
+  document.getElementById("btn-export-csv").href = `/api/reports/export${q}`;
+  document.getElementById("reports-body").innerHTML = `
+    <div class="grid-3">
+      <div class="card"><div class="kpi-head">Mean Time to Detect (MTTD)</div><div class="kpi-val" style="color:var(--accent);">${r.metrics.mttd_minutes}m</div></div>
+      <div class="card"><div class="kpi-head">Mean Time to Respond (MTTR)</div><div class="kpi-val" style="color:var(--success);">${r.metrics.mttr_minutes}m</div></div>
+      <div class="card"><div class="kpi-head">Containment Rate</div><div class="kpi-val">${r.metrics.containment_rate}%</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h2 class="card-title">Report Catalog</h2></div>
+        ${r.report_catalog.map((c) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;"><div><strong>${esc(c.title)}</strong><div class="muted">${esc(c.scope)}</div></div><span class="mono">${c.records} records</span></div>`).join("")}
+      </div>
+      <div class="card">
+        <div class="card-head"><h2 class="card-title">Analyst Performance Metrics</h2></div>
+        ${r.analyst_performance.map((a) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;"><div><strong>${esc(a.analyst)}</strong><div class="muted">Avg MTTR: ${a.avg_mttr_min}m</div></div><span class="mono">${a.incidents_handled} handled (${a.accuracy_pct}%)</span></div>`).join("")}
+      </div>
+    </div>
+  `;
+}
+document.getElementById("btn-export-pdf").addEventListener("click", () => window.print());
+
+// --- 12. SETTINGS ---
+async function loadSettingsPage() {
+  const cfg = await api("/api/settings/llm");
+  document.getElementById("set-llm-provider").value = cfg.provider;
+  document.getElementById("set-llm-model").value = cfg.model;
+  document.getElementById("set-llm-endpoint").value = cfg.endpoint_url || "";
+  document.getElementById("set-llm-status").textContent = cfg.has_api_key ? `Key configured (${cfg.api_key_preview})` : "Using deterministic fallback";
+  if (!document.getElementById("set-ing-raw").value) {
+    document.getElementById("set-ing-raw").value = JSON.stringify(
+      { EventCode: 4688, user: "finance.user@acme-corp.io", host: "WS-FIN-14", parent_process: "winword.exe", process: "powershell.exe -EncodedCommand ZQBjAGgAbwA=", remote_ip: "45.142.212.61" },
+      null,
+      2
+    );
+  }
+  applyRolePermissions();
+}
 
 document.getElementById("btn-save-llm").addEventListener("click", async () => {
-  const res = await api("/api/settings/llm", {
+  const r = await api("/api/settings/llm", {
     method: "PUT",
     body: JSON.stringify({
-      provider: document.getElementById("llm-provider").value,
-      model: document.getElementById("llm-model").value,
-      endpoint_url: document.getElementById("llm-endpoint").value,
-      api_key: document.getElementById("llm-key").value || null,
+      provider: document.getElementById("set-llm-provider").value,
+      model: document.getElementById("set-llm-model").value,
+      endpoint_url: document.getElementById("set-llm-endpoint").value,
+      api_key: document.getElementById("set-llm-key").value || null,
     }),
   });
-  document.getElementById("llm-key").value = "";
-  showToast(`AI Engine updated to ${res.provider} (${res.model})`);
-  await loadSettingsTab();
-  await refreshOverview();
+  document.getElementById("set-llm-key").value = "";
+  toast(`AI provider updated: ${r.provider}`);
+  loadSettingsPage();
 });
 
-document.getElementById("btn-ingest-log").addEventListener("click", async () => {
-  const source = document.getElementById("ingest-source").value.trim() || "custom";
-  const scenarioId = document.getElementById("ingest-scenario").value.trim() || null;
-  const rawText = document.getElementById("ingest-payload").value.trim();
-  let rawLog = rawText;
-  try {
-    rawLog = JSON.parse(rawText);
-  } catch {
-    // keep raw string
-  }
-  const res = await api("/api/ingest", {
+document.getElementById("btn-set-ingest").addEventListener("click", async () => {
+  let raw = document.getElementById("set-ing-raw").value.trim();
+  try { raw = JSON.parse(raw); } catch {}
+  const res = await api("/api/events", {
     method: "POST",
     body: JSON.stringify({
-      source,
-      raw_log: rawLog,
-      scenario_id: scenarioId,
-      tenant_id: currentTenant() || "acme-corp",
-      auto_correlate: true,
+      source: document.getElementById("set-ing-source").value.trim() || "custom",
+      raw_log: raw,
+      scenario_id: document.getElementById("set-ing-scn").value.trim() || null,
+      tenant_id: appState.tenant || "acme-corp",
     }),
   });
-  document.getElementById("ingest-result").innerHTML = `<div class="code-block">${esc(JSON.stringify(res, null, 2))}</div>`;
-  showToast(`Ingested ${res.alert_id} (${res.severity.toUpperCase()})`);
-  await refreshOverview();
+  toast(`Ingested ${res.alert_id} (${res.severity.toUpperCase()})`);
 });
 
-// --- COMMAND PALETTE (Ctrl+K) ---
-const cmdBackdrop = document.getElementById("cmd-modal-backdrop");
-const cmdInput = document.getElementById("cmd-search-input");
-
-function renderCmdResults(q = "") {
+// --- GLOBAL SEARCH (Ctrl+K) ---
+const searchBackdrop = document.getElementById("search-modal-backdrop");
+const searchInput = document.getElementById("global-search-input");
+function renderSearch(q = "") {
   const ql = q.toLowerCase();
-  const items = [];
-  for (const inc of state.incidents || []) {
-    items.push({ label: `${inc.id}: ${inc.title}`, kind: "Incident", action: () => openIncident(inc.id) });
-  }
-  for (const s of state.scenarios || []) {
-    items.push({ label: `Simulate: ${s.name}`, kind: "Scenario", action: () => runScenario(s.id, null) });
-  }
-  items.push({ label: "Switch Theme: Obsidian Dark", kind: "Theme", action: () => applyTheme("obsidian") });
-  items.push({ label: "Switch Theme: Cyber Indigo", kind: "Theme", action: () => applyTheme("cyber") });
-  items.push({ label: "Switch Theme: Executive Daylight", kind: "Theme", action: () => applyTheme("light") });
-  items.push({ label: "Go to Threat Intel & MITRE ATT&CK", kind: "Tab", action: () => switchTab("intel") });
-  items.push({ label: "Go to SOAR Playbooks & Audit", kind: "Tab", action: () => switchTab("soar") });
-  items.push({ label: "Go to AI Settings & Log Ingestion", kind: "Tab", action: () => switchTab("settings") });
-
-  const matched = items.filter((x) => !ql || x.label.toLowerCase().includes(ql) || x.kind.toLowerCase().includes(ql)).slice(0, 12);
-  const host = document.getElementById("cmd-results");
-  host.innerHTML = matched
-    .map(
-      (m, idx) =>
-        `<div class="cmd-item" data-cmd-idx="${idx}"><span>${esc(m.label)}</span><span class="badge sev-info">${esc(m.kind)}</span></div>`
-    )
-    .join("");
-  host.querySelectorAll(".cmd-item").forEach((el, idx) => {
-    el.addEventListener("click", () => {
-      cmdBackdrop.classList.remove("open");
-      matched[idx].action();
-    });
-  });
+  const items = [
+    ...["overview", "alerts", "incidents", "investigation", "intel", "rules", "mitre", "playbooks", "assets", "integrations", "reports", "settings"].map((p) => ({
+      label: `Page: ${p.toUpperCase()}`,
+      action: () => navigateTo(p),
+    })),
+    ...(appState.incidents || []).map((i) => ({
+      label: `Incident ${i.id}: ${i.title}`,
+      action: () => { appState.selectedIncidentId = i.id; navigateTo("investigation"); },
+    })),
+  ].filter((x) => !ql || x.label.toLowerCase().includes(ql)).slice(0, 12);
+  const host = document.getElementById("global-search-results");
+  host.innerHTML = items.map((m, idx) => `<div class="clickable" style="padding:8px 10px;border-radius:5px;" data-idx="${idx}">${esc(m.label)}</div>`).join("");
+  host.querySelectorAll("[data-idx]").forEach((el, idx) => el.addEventListener("click", () => {
+    searchBackdrop.classList.remove("open");
+    items[idx].action();
+  }));
 }
-
-function openCmdPalette() {
-  cmdBackdrop.classList.add("open");
-  cmdInput.value = "";
-  renderCmdResults("");
-  setTimeout(() => cmdInput.focus(), 20);
-}
-
-document.getElementById("btn-open-cmd").addEventListener("click", openCmdPalette);
-cmdBackdrop.addEventListener("click", (e) => {
-  if (e.target === cmdBackdrop) cmdBackdrop.classList.remove("open");
+document.getElementById("btn-global-search").addEventListener("click", () => {
+  searchBackdrop.classList.add("open");
+  searchInput.value = "";
+  renderSearch("");
+  setTimeout(() => searchInput.focus(), 20);
 });
-cmdInput.addEventListener("input", () => renderCmdResults(cmdInput.value));
+searchBackdrop.addEventListener("click", (e) => { if (e.target === searchBackdrop) searchBackdrop.classList.remove("open"); });
+searchInput.addEventListener("input", () => renderSearch(searchInput.value));
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    openCmdPalette();
-  } else if (e.key === "Escape") {
-    cmdBackdrop.classList.remove("open");
-  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); document.getElementById("btn-global-search").click(); }
+  if (e.key === "Escape") { searchBackdrop.classList.remove("open"); document.getElementById("alert-drawer-backdrop").classList.remove("open"); document.getElementById("notif-popover").classList.remove("open"); }
 });
 
-// Initialize on load
-refreshOverview().catch((e) => showToast(`Init error: ${e.message}`));
+// Boot
+loadOverview().catch((e) => toast(`Init error: ${e.message}`));

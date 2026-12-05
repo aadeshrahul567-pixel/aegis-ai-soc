@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 SeverityLevel = Literal["critical", "high", "medium", "low", "info"]
 AlertStatus = Literal["open", "investigating", "contained", "resolved", "false_positive"]
-IncidentStatus = Literal["open", "investigating", "contained", "resolved"]
+IncidentStatus = Literal["new", "open", "investigating", "containment_pending", "contained", "resolved", "closed"]
 LLMProvider = Literal["local_fallback", "gemini", "openai", "ollama"]
 PlaybookMode = Literal["dry_run", "simulate_live"]
 SplunkMode = Literal["simulated", "live"]
@@ -15,18 +15,20 @@ class LogIngestRequest(BaseModel):
     source: str = Field(..., description="Telemetry source e.g. splunk:WinEventLog:Security, okta, crowdstrike, aws_cloudtrail")
     raw_log: dict[str, Any] | str = Field(..., description="Raw event JSON payload or syslog string")
     scenario_id: Optional[str] = Field(default=None, description="Optional scenario tag")
-    tenant_id: str = Field(default="acme-corp", description="Tenant / customer organization identifier")
+    tenant_id: str = Field(default="acme-corp", description="Tenant / environment identifier")
     auto_correlate: bool = Field(default=True, description="Automatically correlate into incidents")
     auto_soar: bool = Field(default=False, description="Automatically run matching enabled auto-playbooks")
 
 
 class AlertStatusUpdate(BaseModel):
-    status: AlertStatus
+    status: Optional[AlertStatus] = None
+    assigned_analyst: Optional[str] = None
     analyst_note: Optional[str] = None
 
 
 class IncidentStatusUpdate(BaseModel):
-    status: IncidentStatus
+    status: Optional[IncidentStatus] = None
+    owner: Optional[str] = None
     analyst_note: Optional[str] = None
 
 
@@ -56,7 +58,7 @@ class PlaybookRunRequest(BaseModel):
 
 class PlaybookApproveRequest(BaseModel):
     incident_id: str
-    approved_by: str = "Tier-2 SOC Lead"
+    approved_by: str = "Tier-3 SOC Lead"
     note: Optional[str] = None
 
 
@@ -65,8 +67,13 @@ class PlaybookToggleRequest(BaseModel):
     auto_execute: Optional[bool] = None
 
 
+class DetectionRuleToggleRequest(BaseModel):
+    enabled: bool
+
+
 class AIInvestigateRequest(BaseModel):
     incident_id: str
+    action: Literal["investigate", "summary", "explain", "mitre", "report", "remediate"] = "investigate"
 
 
 class AIChatRequest(BaseModel):

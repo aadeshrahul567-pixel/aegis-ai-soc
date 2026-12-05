@@ -64,6 +64,34 @@ SEED_PLAYBOOKS: list[dict[str, Any]] = [
             {"action": "AppSec: Trigger Emergency Secret Rotation & SBOM Audit", "target_type": "notification", "new_status": "sent"},
         ],
     },
+    {
+        "id": "PB-BRUTE-FORCE-INV",
+        "name": "Brute-Force Investigation & IP Block",
+        "trigger_category": "identity",
+        "description": "Correlates failed SSH/IdP logon bursts from Splunk, verifies MFA logs, and blocks offending proxy/Tor exit IPs.",
+        "auto_execute": 0,
+        "enabled": 1,
+        "steps": [
+            {"action": "Splunk SPL: Query 24h Auth History for Targeted Account", "target_type": "user", "new_status": "active"},
+            {"action": "Edge Firewall: Block Brute-Force Source IP", "target_type": "ip", "new_status": "blocked"},
+            {"action": "IdP: Require Step-Up MFA Verification on Next Logon", "target_type": "user", "new_status": "locked"},
+            {"action": "SOC Lead: Log Investigation Summary & Notify Owner", "target_type": "notification", "new_status": "sent"},
+        ],
+    },
+    {
+        "id": "PB-MALWARE-DETECTION",
+        "name": "Malware Detection & PowerShell Triage",
+        "trigger_category": "endpoint",
+        "description": "Collects process lineage and file hashes for suspicious PowerShell/malware executions and quarantines host pending analyst sign-off.",
+        "auto_execute": 0,
+        "enabled": 1,
+        "steps": [
+            {"action": "EDR: Capture Process Tree & Command-Line Forensics", "target_type": "host", "new_status": "isolated"},
+            {"action": "EDR: Quarantine Detected File Hash Across Endpoints", "target_type": "hash", "new_status": "quarantined"},
+            {"action": "IAM: Rotate Kerberos/Session Tickets for Affected User", "target_type": "user", "new_status": "locked"},
+            {"action": "IR Team: Escalate Malware Alert to Tier-2 Responder", "target_type": "notification", "new_status": "sent"},
+        ],
+    },
 ]
 
 

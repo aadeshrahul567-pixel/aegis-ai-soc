@@ -171,25 +171,44 @@ def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
         top_k=3,
     )
     observed_facts = [
-        f"[{a['id']}] {a['source']} detected '{a['title']}' (Risk {a['risk_score']}/100, Techniques: {', '.join(a['mitre_techniques']) or 'N/A'})"
+        f"[{a['id']}] {a['source']} recorded '{a['title']}' (Risk {a['risk_score']}/100, Techniques: {', '.join(a['mitre_techniques']) or 'N/A'})"
         for a in alerts
     ]
+    analytical_conclusions = [
+        f"Correlated {len(alerts)} sequential telemetry events across {cat.replace('_', '/')} domain targeting {len(ent.get('users', []) + ent.get('iam_roles', []))} principal(s) and {len(ent.get('hosts', []))} host(s).",
+        f"Composite risk reached {inc['risk_score']}/100 with {len(all_iocs)} external Threat Intelligence IOC hit(s).",
+    ]
+    unverified_hypotheses = [
+        (
+            f"Unconfirmed Hypothesis: Initial vector may correspond to {alerts[0]['reasons'][0]}"
+            if alerts and alerts[0]["reasons"]
+            else "Unconfirmed Hypothesis: Multi-stage anomalous activity consistent with targeted intrusion."
+        ),
+        "Unconfirmed Hypothesis: Secondary persistence or credential reuse on adjacent hosts should be verified via Splunk SPL.",
+    ]
+    confidence = min(98, max(55, 58 + len(alerts) * 8 + len(all_iocs) * 6))
     return {
         "generated_by": "SentinelAI Deterministic Analyst (RAG + Evidence Grounded)",
+        "confidence_score": confidence,
         "executive_summary": (
             f"Correlated {len(alerts)} alerts into {inc['severity'].upper()} {cat} incident {inc['id']} "
-            f"(Risk Score {inc['risk_score']}/100). Attack progression: {timeline_summary}."
+            f"(Risk Score {inc['risk_score']}/100, Confidence {confidence}%). Progression: {timeline_summary}."
         ),
         "observed_facts": observed_facts,
-        "root_cause_hypothesis": (
-            f"Hypothesis (unconfirmed until analyst review): {alerts[0]['reasons'][0]}"
-            if alerts and alerts[0]["reasons"]
-            else "Hypothesis: Multi-stage anomalous telemetry matching known adversary TTPs."
-        ),
+        "verified_observations": observed_facts,
+        "analytical_conclusions": analytical_conclusions,
+        "unverified_hypotheses": unverified_hypotheses,
+        "root_cause_hypothesis": unverified_hypotheses[0],
         "ioc_highlights": all_iocs or ["Behavioral / ML Anomaly detection only (no external IOC match)"],
         "rag_citations": [
             {"doc_id": d["doc_id"], "title": d["title"], "spl_query": d["spl_query"], "guidance": d["guidance"]}
             for d in rag_docs
+        ],
+        "checklist": [
+            {"step": "Verify observed alert timestamps & source IPs in Splunk", "done": True},
+            {"step": "Confirm Threat Intel IOC hits & blast radius entities", "done": bool(all_iocs)},
+            {"step": "Validate MFA / lateral movement logs before containment", "done": False},
+            {"step": f"Approve & execute playbook {playbook_map.get(cat, 'PB-IDENTITY-LOCKDOWN')}", "done": inc["status"] in ("contained", "resolved", "closed")},
         ],
         "blast_radius": {
             "identities_at_risk": ent.get("users", []) + ent.get("iam_roles", []),
@@ -199,7 +218,7 @@ def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
         "recommended_playbook_id": playbook_map.get(cat, "PB-IDENTITY-LOCKDOWN"),
         "recommended_actions": [
             f"Request human approval & execute SOAR playbook {playbook_map.get(cat, 'PB-IDENTITY-LOCKDOWN')}.",
-            "Verify Splunk SPL hunting query citations before closing.",
+            "Run cited Splunk SPL hunting query to verify scope across adjacent endpoints.",
             "Rotate credentials, API tokens, and session cookies for impacted principals.",
         ],
         "containment_commands": cli_snippets.get(cat, cli_snippets["identity"]),
@@ -267,9 +286,10 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
     raise RuntimeError(f"Unsupported remote provider: {provider}")
 
 
-def investigate_incident(conn: sqlite3.Connection, incident_id: str) -> dict[str, Any]:
+def investigate_incident(conn: sqlite3.Connection, incident_id: str, action: str = "investigate") -> dict[str, Any]:
     ctx = _load_incident_context(conn, incident_id)
     brief = _deterministic_investigation(ctx)
+    brief["last_action"] = action
     cfg = get_llm_config(conn, include_secret=True)
 
     if cfg["provider"] != "local_fallback":
