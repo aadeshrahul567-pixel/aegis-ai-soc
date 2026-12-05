@@ -143,6 +143,7 @@ def execute_playbook(
     alert_id: str | None = None,
     mode: str = "dry_run",
     target_override: dict[str, Any] | None = None,
+    approved_by: str = "SOC Analyst",
 ) -> dict[str, Any]:
     pb_row = conn.execute("SELECT * FROM playbooks WHERE id = ?", (playbook_id,)).fetchone()
     if not pb_row:
@@ -194,14 +195,28 @@ def execute_playbook(
 
     run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
     status = "completed_live_sim" if mode == "simulate_live" else "completed_dry_run"
+    approval_status = "approved"
 
     conn.execute(
         """
         INSERT INTO playbook_runs (
-            id, playbook_id, playbook_name, incident_id, alert_id, mode, status, steps_log_json, executed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, playbook_id, playbook_name, incident_id, alert_id, mode, status,
+            approval_status, approved_by, steps_log_json, executed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (run_id, playbook_id, pb_row["name"], incident_id, alert_id, mode, status, json.dumps(steps_log), now),
+        (
+            run_id,
+            playbook_id,
+            pb_row["name"],
+            incident_id,
+            alert_id,
+            mode,
+            status,
+            approval_status,
+            approved_by,
+            json.dumps(steps_log),
+            now,
+        ),
     )
 
     if mode == "simulate_live":
@@ -225,7 +240,7 @@ def execute_playbook(
 
     record_audit(
         conn,
-        "SOAREngine",
+        approved_by,
         "PLAYBOOK_EXECUTED",
         incident_id or alert_id or playbook_id,
         f"{pb_row['name']} executed in {mode} mode ({run_id})",
@@ -239,6 +254,8 @@ def execute_playbook(
         "alert_id": alert_id,
         "mode": mode,
         "status": status,
+        "approval_status": approval_status,
+        "approved_by": approved_by,
         "steps_log": steps_log,
         "executed_at": now,
     }

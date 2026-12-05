@@ -3,14 +3,14 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.db import get_conn, init_db, json_loads, record_audit, utc_now
-from app.engine import ai_engine, detector, scenarios, soar, threat_intel
+from app.engine import ai_engine, detector, scenarios, soar, splunk_connector, threat_intel
 from app.models import (
     AIChatRequest,
     AIInvestigateRequest,
@@ -20,9 +20,12 @@ from app.models import (
     IncidentStatusUpdate,
     LLMConfigUpdate,
     LogIngestRequest,
+    PlaybookApproveRequest,
     PlaybookRunRequest,
     PlaybookToggleRequest,
     ScenarioRunRequest,
+    SplunkConfigUpdate,
+    SplunkPullRequest,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -44,8 +47,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="AegisAI SOC — Security Operations & Threat Intelligence Platform",
-    version="1.0.0",
+    title="SentinelAI — AI-Powered Security Operations & Splunk Intelligence Platform",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -59,14 +62,22 @@ def serve_ui() -> FileResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "AegisAI SOC"}
+    return {"status": "ok", "service": "SentinelAI SOC"}
 
 
 @app.get("/api/dashboard")
-def get_dashboard() -> dict[str, Any]:
+def get_dashboard(tenant_id: Annotated[str, Query()] = "") -> dict[str, Any]:
     with get_conn() as conn:
-        alerts = conn.execute("SELECT * FROM alerts ORDER BY created_at DESC").fetchall()
-        incidents = conn.execute("SELECT * FROM incidents ORDER BY risk_score DESC, updated_at DESC").fetchall()
+        if tenant_id:
+            alerts = conn.execute(
+                "SELECT * FROM alerts WHERE tenant_id = ? ORDER BY created_at DESC", (tenant_id,)
+            ).fetchall()
+            incidents = conn.execute(
+                "SELECT * FROM incidents WHERE tenant_id = ? ORDER BY risk_score DESC, updated_at DESC", (tenant_id,)
+            ).fetchall()
+        else:
+            alerts = conn.execute("SELECT * FROM alerts ORDER BY created_at DESC").fetchall()
+            incidents = conn.execute("SELECT * FROM incidents ORDER BY risk_score DESC, updated_at DESC").fetchall()
         entities = conn.execute("SELECT * FROM entity_states ORDER BY updated_at DESC LIMIT 30").fetchall()
         runs = conn.execute("SELECT * FROM playbook_runs ORDER BY executed_at DESC LIMIT 10").fetchall()
         audits = conn.execute("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 20").fetchall()
@@ -75,10 +86,15 @@ def get_dashboard() -> dict[str, Any]:
         sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
         cat_counts: dict[str, int] = {}
         risk_sum = 0
+        ml_sum = 0
+        ml_anomalies = 0
         for a in alerts:
             sev_counts[a["severity"]] = sev_counts.get(a["severity"], 0) + 1
             cat_counts[a["category"]] = cat_counts.get(a["category"], 0) + 1
             risk_sum += a["risk_score"]
+            ml_sum += a["ml_anomaly_score"]
+            if a["ml_anomaly_score"] >= 60:
+                ml_anomalies += 1
 
         open_incidents = sum(1 for i in incidents if i["status"] in ("open", "investigating"))
         contained_incidents = sum(1 for i in incidents if i["status"] in ("contained", "resolved"))
@@ -93,6 +109,7 @@ def get_dashboard() -> dict[str, Any]:
                 "id": a["id"],
                 "label": a["source"],
                 "risk_score": a["risk_score"],
+                "ml_anomaly_score": a["ml_anomaly_score"],
                 "severity": a["severity"],
                 "title": a["title"],
                 "created_at": a["created_at"],
@@ -101,6 +118,7 @@ def get_dashboard() -> dict[str, Any]:
         ]
 
         return {
+            "tenant_id": tenant_id or "all",
             "kpis": {
                 "total_alerts": len(alerts),
                 "total_incidents": len(incidents),
@@ -114,6 +132,8 @@ def get_dashboard() -> dict[str, Any]:
                 "playbooks_enabled": playbooks_enabled,
                 "contained_entities": contained_entities,
                 "avg_risk_score": round(risk_sum / len(alerts)) if alerts else 0,
+                "avg_ml_score": round(ml_sum / len(alerts)) if alerts else 0,
+                "ml_anomalies": ml_anomalies,
             },
             "severity_breakdown": sev_counts,
             "category_breakdown": cat_counts,
@@ -121,11 +141,14 @@ def get_dashboard() -> dict[str, Any]:
             "recent_alerts": [
                 {
                     "id": a["id"],
+                    "tenant_id": a["tenant_id"],
                     "title": a["title"],
                     "source": a["source"],
                     "category": a["category"],
                     "severity": a["severity"],
                     "risk_score": a["risk_score"],
+                    "ml_anomaly_score": a["ml_anomaly_score"],
+                    "prompt_injection_flagged": bool(a["prompt_injection_flagged"]),
                     "status": a["status"],
                     "mitre_techniques": json_loads(a["mitre_techniques_json"], []),
                     "created_at": a["created_at"],
@@ -135,10 +158,12 @@ def get_dashboard() -> dict[str, Any]:
             "incidents": [
                 {
                     "id": i["id"],
+                    "tenant_id": i["tenant_id"],
                     "title": i["title"],
                     "category": i["category"],
                     "severity": i["severity"],
                     "risk_score": i["risk_score"],
+                    "ml_peak_score": i["ml_peak_score"],
                     "status": i["status"],
                     "scenario_id": i["scenario_id"],
                     "mitre_chain": json_loads(i["mitre_chain_json"], []),
@@ -164,16 +189,25 @@ def get_dashboard() -> dict[str, Any]:
                     "incident_id": r["incident_id"],
                     "mode": r["mode"],
                     "status": r["status"],
+                    "approval_status": r["approval_status"],
+                    "approved_by": r["approved_by"],
                     "executed_at": r["executed_at"],
                 }
                 for r in runs
             ],
             "audit_logs": [dict(x) for x in audits],
             "llm": ai_engine.get_llm_config(conn),
+            "splunk": splunk_connector.get_splunk_config(conn),
         }
 
 
+@app.get("/api/metrics")
+def get_metrics(tenant_id: Annotated[str, Query()] = "") -> dict[str, Any]:
+    return get_dashboard(tenant_id=tenant_id)["kpis"]
+
+
 @app.post("/api/ingest")
+@app.post("/api/events")
 def ingest_log(req: LogIngestRequest) -> dict[str, Any]:
     with get_conn() as conn:
         return detector.analyze_and_ingest(
@@ -183,18 +217,23 @@ def ingest_log(req: LogIngestRequest) -> dict[str, Any]:
             scenario_id=req.scenario_id,
             auto_correlate=req.auto_correlate,
             auto_soar=req.auto_soar,
+            tenant_id=req.tenant_id,
         )
 
 
 @app.get("/api/alerts")
 def get_alerts(
-    severity: str = Query(default=""),
-    status: str = Query(default=""),
-    category: str = Query(default=""),
+    severity: Annotated[str, Query()] = "",
+    status: Annotated[str, Query()] = "",
+    category: Annotated[str, Query()] = "",
+    tenant_id: Annotated[str, Query()] = "",
 ) -> list[dict[str, Any]]:
     with get_conn() as conn:
         sql = "SELECT * FROM alerts WHERE 1=1"
         params: list[Any] = []
+        if tenant_id:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
         if severity:
             sql += " AND severity = ?"
             params.append(severity)
@@ -209,11 +248,15 @@ def get_alerts(
         return [
             {
                 "id": r["id"],
+                "tenant_id": r["tenant_id"],
                 "title": r["title"],
                 "source": r["source"],
                 "category": r["category"],
                 "severity": r["severity"],
                 "risk_score": r["risk_score"],
+                "ml_anomaly_score": r["ml_anomaly_score"],
+                "ml_factors": json_loads(r["ml_factors_json"], []),
+                "prompt_injection_flagged": bool(r["prompt_injection_flagged"]),
                 "status": r["status"],
                 "scenario_id": r["scenario_id"],
                 "entities": json_loads(r["entities_json"], {}),
@@ -248,7 +291,7 @@ def update_alert_status(alert_id: str, req: AlertStatusUpdate) -> dict[str, Any]
 
 
 @app.get("/api/incidents")
-def get_incidents(status: str = Query(default="")) -> list[dict[str, Any]]:
+def get_incidents(status: Annotated[str, Query()] = "", tenant_id: Annotated[str, Query()] = "") -> list[dict[str, Any]]:
     with get_conn() as conn:
         sql = """
             SELECT i.*, COUNT(ia.alert_id) AS alert_count
@@ -257,6 +300,9 @@ def get_incidents(status: str = Query(default="")) -> list[dict[str, Any]]:
             WHERE 1=1
         """
         params: list[Any] = []
+        if tenant_id:
+            sql += " AND i.tenant_id = ?"
+            params.append(tenant_id)
         if status:
             sql += " AND i.status = ?"
             params.append(status)
@@ -265,10 +311,12 @@ def get_incidents(status: str = Query(default="")) -> list[dict[str, Any]]:
         return [
             {
                 "id": r["id"],
+                "tenant_id": r["tenant_id"],
                 "title": r["title"],
                 "category": r["category"],
                 "severity": r["severity"],
                 "risk_score": r["risk_score"],
+                "ml_peak_score": r["ml_peak_score"],
                 "status": r["status"],
                 "scenario_id": r["scenario_id"],
                 "alert_count": r["alert_count"],
@@ -305,10 +353,12 @@ def get_incident_detail(incident_id: str) -> dict[str, Any]:
         return {
             "incident": {
                 "id": inc["id"],
+                "tenant_id": inc["tenant_id"],
                 "title": inc["title"],
                 "category": inc["category"],
                 "severity": inc["severity"],
                 "risk_score": inc["risk_score"],
+                "ml_peak_score": inc["ml_peak_score"],
                 "status": inc["status"],
                 "scenario_id": inc["scenario_id"],
                 "entities": json_loads(inc["entities_json"], {}),
@@ -320,11 +370,15 @@ def get_incident_detail(incident_id: str) -> dict[str, Any]:
             "alerts": [
                 {
                     "id": a["id"],
+                    "tenant_id": a["tenant_id"],
                     "title": a["title"],
                     "source": a["source"],
                     "category": a["category"],
                     "severity": a["severity"],
                     "risk_score": a["risk_score"],
+                    "ml_anomaly_score": a["ml_anomaly_score"],
+                    "ml_factors": json_loads(a["ml_factors_json"], []),
+                    "prompt_injection_flagged": bool(a["prompt_injection_flagged"]),
                     "status": a["status"],
                     "entities": json_loads(a["entities_json"], {}),
                     "ioc_matches": json_loads(a["ioc_matches_json"], []),
@@ -344,6 +398,8 @@ def get_incident_detail(incident_id: str) -> dict[str, Any]:
                     "playbook_name": r["playbook_name"],
                     "mode": r["mode"],
                     "status": r["status"],
+                    "approval_status": r["approval_status"],
+                    "approved_by": r["approved_by"],
                     "steps_log": json_loads(r["steps_log_json"], []),
                     "executed_at": r["executed_at"],
                 }
@@ -409,9 +465,9 @@ def export_incident_report(incident_id: str) -> dict[str, Any]:
     with get_conn() as conn:
         record_audit(conn, "SOC Analyst", "REPORT_EXPORTED", incident_id, "Exported executive incident forensics report")
     return {
-        "report_version": "1.0",
+        "report_version": "2.0",
         "generated_at": utc_now(),
-        "platform": "AegisAI SOC & Threat Intelligence",
+        "platform": "SentinelAI SOC & Splunk Threat Intelligence",
         **detail,
     }
 
@@ -442,6 +498,17 @@ def ai_investigate(req: AIInvestigateRequest) -> dict[str, Any]:
             return {"incident_id": req.incident_id, "ai_brief": brief}
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/investigate/{incident_id}")
+def start_investigation_alias(incident_id: str) -> dict[str, Any]:
+    return ai_investigate(AIInvestigateRequest(incident_id=incident_id))
+
+
+@app.get("/api/investigate/{incident_id}")
+def get_investigation_alias(incident_id: str) -> dict[str, Any]:
+    detail = get_incident_detail(incident_id)
+    return {"incident_id": incident_id, "ai_brief": detail["incident"]["ai_brief"], "alerts": detail["alerts"]}
 
 
 @app.post("/api/ai/chat")
@@ -511,6 +578,29 @@ def run_playbook(req: PlaybookRunRequest) -> dict[str, Any]:
                 alert_id=req.alert_id,
                 mode=req.mode,
                 target_override=req.target_override,
+                approved_by=req.approved_by,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/playbooks/{playbook_id}/approve")
+def approve_and_execute_playbook(playbook_id: str, req: PlaybookApproveRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        try:
+            record_audit(
+                conn,
+                req.approved_by,
+                "HUMAN_PLAYBOOK_APPROVED",
+                req.incident_id,
+                f"Approved {playbook_id}" + (f" ({req.note})" if req.note else ""),
+            )
+            return soar.execute_playbook(
+                conn=conn,
+                playbook_id=playbook_id,
+                incident_id=req.incident_id,
+                mode="simulate_live",
+                approved_by=req.approved_by,
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -546,9 +636,41 @@ def run_scenario(req: ScenarioRunRequest) -> dict[str, Any]:
                 scenario_id=req.scenario_id,
                 stage_index=req.stage_index,
                 auto_soar=req.auto_soar,
+                tenant_id=req.tenant_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/splunk/config")
+def get_splunk_settings() -> dict[str, Any]:
+    with get_conn() as conn:
+        return splunk_connector.get_splunk_config(conn)
+
+
+@app.put("/api/splunk/config")
+def put_splunk_settings(req: SplunkConfigUpdate) -> dict[str, Any]:
+    with get_conn() as conn:
+        return splunk_connector.update_splunk_config(
+            conn=conn,
+            mode=req.mode,
+            base_url=req.base_url,
+            default_index=req.default_index,
+            spl_query=req.spl_query,
+            verify_ssl=req.verify_ssl,
+            api_token=req.api_token,
+        )
+
+
+@app.post("/api/splunk/pull")
+def pull_splunk_alerts(req: SplunkPullRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        return splunk_connector.pull_and_ingest_splunk(
+            conn=conn,
+            spl_query=req.spl_query,
+            limit=req.limit,
+            tenant_id=req.tenant_id,
+        )
 
 
 @app.post("/api/system/reset-demo")

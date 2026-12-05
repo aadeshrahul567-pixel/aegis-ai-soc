@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisAI SOC — Enterprise Security Operations &amp; Threat Intelligence</title>
+  <title>SentinelAI — AI-Powered Security Operations &amp; Splunk Intelligence</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -19,8 +19,8 @@
             </svg>
           </div>
           <div>
-            <div class="brand-title">AegisAI SOC</div>
-            <div class="brand-sub">Enterprise SecOps</div>
+            <div class="brand-title">SentinelAI SOC</div>
+            <div class="brand-sub">Splunk + AI SecOps</div>
           </div>
         </div>
 
@@ -65,7 +65,7 @@
           <button class="tab-btn" data-tab="settings">
             <span class="tab-btn-label">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72 0-1.25.4-1.51 1z"/></svg>
-              <span>AI Engine &amp; Ingestion</span>
+              <span>Splunk SIEM, AI &amp; Logs</span>
             </span>
           </button>
         </div>
@@ -95,12 +95,18 @@
         </button>
 
         <div class="topbar-right">
+          <select id="tenant-select" style="width:auto;padding:5px 9px;font-size:12px;" title="Multi-Tenant Scope">
+            <option value="">All Tenants (MSSP)</option>
+            <option value="acme-corp">Tenant: acme-corp</option>
+            <option value="fin-startup-01">Tenant: fin-startup-01</option>
+            <option value="mssp-client-beta">Tenant: mssp-client-beta</option>
+          </select>
           <div class="theme-switcher" role="group" aria-label="Theme Switcher">
             <button class="theme-opt active" data-theme-choice="obsidian" type="button">Obsidian</button>
             <button class="theme-opt" data-theme-choice="cyber" type="button">Cyber</button>
             <button class="theme-opt" data-theme-choice="light" type="button">Daylight</button>
           </div>
-          <span class="pill"><span class="dot"></span> Telemetry Live</span>
+          <span class="pill"><span class="dot"></span> Splunk &amp; ML Live</span>
           <span class="pill" id="llm-pill">AI: local_fallback</span>
           <button class="btn btn-sm" id="btn-auto-refresh" type="button">Auto-Refresh: OFF</button>
         </div>
@@ -142,11 +148,14 @@
           </div>
 
           <div class="section-header">
-            <div class="section-title">Real-World Enterprise Attack Scenario Simulator</div>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
-              <input type="checkbox" id="chk-auto-soar" style="width:auto;" />
-              <span>Auto-Trigger SOAR Containment on Final Stage</span>
-            </label>
+            <div class="section-title">Real-World Enterprise Attack &amp; Splunk Telemetry Simulator</div>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" id="btn-splunk-quick-pull" type="button">Pull First 10 Splunk Alerts</button>
+              <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+                <input type="checkbox" id="chk-auto-soar" style="width:auto;" />
+                <span>Auto-Trigger SOAR Containment on Final Stage</span>
+              </label>
+            </div>
           </div>
           <div class="grid-even" id="scenario-grid"></div>
           <div id="replay-stream-box" class="code-block" style="margin-top:10px;display:none;"></div>
@@ -217,6 +226,7 @@
                     <th>Category</th>
                     <th>Severity</th>
                     <th>Risk</th>
+                    <th>ML Score</th>
                     <th>MITRE</th>
                     <th>Status</th>
                   </tr>
@@ -428,8 +438,48 @@
           </div>
         </section>
 
-        <!-- TAB 5: AI SETTINGS & LOG INGESTION -->
+        <!-- TAB 5: SPLUNK SIEM, AI SETTINGS & LOG INGESTION -->
         <section id="tab-settings" class="tab-panel">
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-title">
+              <span>Splunk SIEM Collector &amp; SPL Search Connector</span>
+              <span class="muted" id="splunk-status-msg"></span>
+            </div>
+            <div class="muted" style="margin-bottom:12px;">
+              Connect SentinelAI directly to Splunk Enterprise / Splunk Cloud REST API (<code>/services/search/jobs</code>) or run the built-in Splunk Enterprise simulator (<code>WinEventLog:Security</code>, <code>linux_secure</code>, <code>aws:cloudtrail</code>, <code>stream:dns</code>).
+            </div>
+            <div class="form-row">
+              <div>
+                <label>Connector Mode</label>
+                <select id="splunk-mode">
+                  <option value="simulated">Simulated Splunk Enterprise Lab</option>
+                  <option value="live">Live Splunk REST API (:8089)</option>
+                </select>
+              </div>
+              <div>
+                <label>Splunk Management URL</label>
+                <input id="splunk-url" placeholder="https://splunk.corp.local:8089" />
+              </div>
+              <div>
+                <label>Default Index</label>
+                <input id="splunk-index" placeholder="security" />
+              </div>
+              <div>
+                <label>Splunk Bearer Token</label>
+                <input id="splunk-token" type="password" placeholder="••••••••" />
+              </div>
+            </div>
+            <div style="margin-bottom:10px;">
+              <label>SPL Query</label>
+              <input id="splunk-spl" />
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-sm" id="btn-save-splunk" type="button">Save Splunk Config</button>
+              <button class="btn btn-primary btn-sm" id="btn-pull-splunk" type="button">Pull &amp; Analyze First 10 Splunk Alerts</button>
+            </div>
+            <div id="splunk-pull-output" style="margin-top:10px;"></div>
+          </div>
+
           <div class="grid-2">
             <div class="card">
               <div class="card-title">Pluggable AI Engine Configuration</div>

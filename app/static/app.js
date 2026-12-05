@@ -242,8 +242,19 @@ function renderIncidentsTable() {
 document.getElementById("inc-filter-q").addEventListener("input", renderIncidentsTable);
 document.getElementById("inc-filter-sev").addEventListener("change", renderIncidentsTable);
 
+function currentTenant() {
+  return document.getElementById("tenant-select")?.value || "";
+}
+
+document.getElementById("tenant-select")?.addEventListener("change", () => {
+  state.selectedIncidentId = null;
+  refreshOverview().catch(() => {});
+});
+
 async function refreshOverview() {
-  const [dash, scns] = await Promise.all([api("/api/dashboard"), api("/api/scenarios")]);
+  const t = currentTenant();
+  const dashUrl = t ? `/api/dashboard?tenant_id=${encodeURIComponent(t)}` : "/api/dashboard";
+  const [dash, scns] = await Promise.all([api(dashUrl), api("/api/scenarios")]);
   state.dashboard = dash;
   state.scenarios = scns;
   state.incidents = dash.incidents || [];
@@ -295,10 +306,10 @@ async function refreshOverview() {
       icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>`,
     },
     {
-      label: "Mean Telemetry Risk",
+      label: "Mean Risk & ML Score",
       val: `${k.avg_risk_score}<span style="font-size:14px;color:var(--text-muted);">/100</span>`,
       color: "var(--medium)",
-      sub: "Behavioral + IOC composite score",
+      sub: `IsolationForest Avg ML ${k.avg_ml_score ?? 0} (${k.ml_anomalies ?? 0} outliers)`,
       pct: k.avg_risk_score,
       icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
     },
@@ -380,26 +391,28 @@ async function refreshOverview() {
             <td>${esc(a.category)}</td>
             <td>${sevBadge(a.severity)}</td>
             <td>${riskChip(a.risk_score)}</td>
+            <td>${riskChip(a.ml_anomaly_score ?? 0)}</td>
             <td class="mono">${esc((a.mitre_techniques || []).join(", "))}</td>
             <td>${statusPill(a.status)}</td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="8" class="muted">No alerts ingested.</td></tr>`;
+    : `<tr><td colspan="9" class="muted">No alerts ingested.</td></tr>`;
 }
 
 window.runScenario = async function (scenarioId, stageIndex) {
   const autoSoar = document.getElementById("chk-auto-soar").checked;
+  const tenantId = currentTenant() || "acme-corp";
   const res = await api("/api/scenarios/run", {
     method: "POST",
-    body: JSON.stringify({ scenario_id: scenarioId, stage_index: stageIndex, auto_soar: autoSoar }),
+    body: JSON.stringify({ scenario_id: scenarioId, stage_index: stageIndex, auto_soar: autoSoar, tenant_id: tenantId }),
   });
   const streamBox = document.getElementById("replay-stream-box");
   streamBox.style.display = "block";
   streamBox.textContent = res.results
     .map(
       (r) =>
-        `[REPLAY] ${r.stage_name} -> ${r.alert_id} [${r.severity.toUpperCase()} | Risk ${r.risk_score}] Incident=${
+        `[REPLAY:${tenantId}] ${r.stage_name} -> ${r.alert_id} [${r.severity.toUpperCase()} | Risk ${r.risk_score} | ML ${r.ml_anomaly_score}] Incident=${
           r.incident_id || "none"
         } | MITRE=${(r.mitre_techniques || []).join(",")}`
     )
@@ -411,6 +424,34 @@ window.runScenario = async function (scenarioId, stageIndex) {
   }
   await refreshOverview();
 };
+
+async function pullSplunkBatch() {
+  const tenantId = currentTenant() || "acme-corp";
+  const splQuery = document.getElementById("splunk-spl")?.value || null;
+  const res = await api("/api/splunk/pull", {
+    method: "POST",
+    body: JSON.stringify({ spl_query: splQuery, limit: 10, tenant_id: tenantId }),
+  });
+  const streamBox = document.getElementById("replay-stream-box");
+  if (streamBox) {
+    streamBox.style.display = "block";
+    streamBox.textContent =
+      `[SPLUNK:${res.mode.toUpperCase()}] Pulled ${res.events_ingested} alerts -> Incidents: ${res.incident_ids.join(", ")}\n` +
+      res.results
+        .map((r) => `  • ${r.alert_id} [${r.severity.toUpperCase()} | Risk ${r.risk_score} | ML ${r.ml_anomaly_score}] ${r.title}`)
+        .join("\n");
+  }
+  const out = document.getElementById("splunk-pull-output");
+  if (out) {
+    out.innerHTML = `<div class="code-block">${esc(
+      JSON.stringify({ mode: res.mode, fallback_note: res.fallback_note, events_ingested: res.events_ingested, incident_ids: res.incident_ids }, null, 2)
+    )}</div>`;
+  }
+  showToast(`Pulled & analyzed ${res.events_ingested} Splunk alerts!`);
+  await refreshOverview();
+}
+
+document.getElementById("btn-splunk-quick-pull")?.addEventListener("click", pullSplunkBatch);
 
 window.openIncident = function (incidentId) {
   state.selectedIncidentId = incidentId;
@@ -568,14 +609,37 @@ async function renderIncidentDetail(incidentId) {
   const brief = inc.ai_brief || {};
   document.getElementById("inv-ai-provider").textContent = brief.generated_by || "";
   const cmds = (brief.containment_commands || []).join("\n");
+  const obsFacts = brief.observed_facts || [];
+  const ragCites = brief.rag_citations || [];
   document.getElementById("inv-ai-brief").innerHTML = `
     <p style="margin:0 0 8px;"><strong>Executive Summary:</strong> ${esc(brief.executive_summary || "N/A")}</p>
-    <p style="margin:0 0 8px;"><strong>Root Cause Hypothesis:</strong> ${esc(brief.root_cause_hypothesis || "N/A")}</p>
-    <div><strong>Recommended Actions:</strong>
+    ${
+      obsFacts.length
+        ? `<div style="margin-bottom:8px;"><strong>Observed Facts (Evidence Grounded):</strong><ul style="margin:4px 0;padding-left:18px;">${obsFacts
+            .map((f) => `<li class="mono" style="font-size:11.5px;">${esc(f)}</li>`)
+            .join("")}</ul></div>`
+        : ""
+    }
+    <p style="margin:0 0 8px;"><strong>Hypothesis:</strong> ${esc(brief.root_cause_hypothesis || "N/A")}</p>
+    <div><strong>Recommended Actions (Requires Human Approval):</strong>
       <ul style="margin:4px 0 8px;padding-left:18px;">
         ${(brief.recommended_actions || []).map((x) => `<li>${esc(x)}</li>`).join("")}
       </ul>
     </div>
+    ${
+      ragCites.length
+        ? `<details style="margin:8px 0;"><summary class="muted" style="cursor:pointer;">RAG Knowledge Base &amp; Splunk SPL Citations (${ragCites.length})</summary>${ragCites
+            .map(
+              (c) =>
+                `<div class="card" style="padding:8px;margin-top:6px;"><strong>${esc(c.doc_id)}: ${esc(
+                  c.title
+                )}</strong><div class="muted" style="margin:3px 0;">${esc(c.guidance)}</div><div class="code-block">${esc(
+                  c.spl_query
+                )}</div></div>`
+            )
+            .join("")}</details>`
+        : ""
+    }
     ${cmds ? `<div class="code-block">${esc(cmds)}</div>` : ""}
   `;
 
@@ -586,8 +650,8 @@ async function renderIncidentDetail(incidentId) {
       <button class="btn btn-sm" onclick="triggerIncidentPlaybook('${esc(pb.id)}', '${esc(inc.id)}', 'dry_run')">
         Dry-Run: ${esc(pb.name)}
       </button>
-      <button class="btn btn-danger btn-sm" onclick="triggerIncidentPlaybook('${esc(pb.id)}', '${esc(inc.id)}', 'simulate_live')">
-        Execute Containment: ${esc(pb.id)}
+      <button class="btn btn-danger btn-sm" onclick="approveAndRunPlaybook('${esc(pb.id)}', '${esc(inc.id)}')">
+        Human-Approve &amp; Execute: ${esc(pb.id)}
       </button>`
     )
     .join("");
@@ -599,6 +663,16 @@ async function renderIncidentDetail(incidentId) {
       )}</div>`
     : "";
 }
+
+window.approveAndRunPlaybook = async function (playbookId, incidentId) {
+  const res = await api(`/api/playbooks/${playbookId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ incident_id: incidentId, approved_by: "Tier-2 SOC Lead", note: "Analyst verified evidence & approved" }),
+  });
+  showToast(`Approved & executed ${res.playbook_id}!`);
+  await renderIncidentDetail(incidentId);
+  await refreshOverview();
+};
 
 window.triggerIncidentPlaybook = async function (playbookId, incidentId, mode) {
   const res = await api("/api/playbooks/run", {
@@ -907,14 +981,41 @@ document.querySelectorAll(".preset-log").forEach((b) => {
 applyPreset("edr");
 
 async function loadSettingsTab() {
-  const cfg = await api("/api/settings/llm");
+  const [cfg, sp] = await Promise.all([api("/api/settings/llm"), api("/api/splunk/config")]);
   document.getElementById("llm-provider").value = cfg.provider;
   document.getElementById("llm-model").value = cfg.model;
   document.getElementById("llm-endpoint").value = cfg.endpoint_url || "";
   document.getElementById("llm-status-msg").textContent = cfg.has_api_key
     ? `API Key configured (${cfg.api_key_preview})`
     : "No remote API key stored (Local Fallback active if needed)";
+
+  document.getElementById("splunk-mode").value = sp.mode;
+  document.getElementById("splunk-url").value = sp.base_url;
+  document.getElementById("splunk-index").value = sp.default_index;
+  document.getElementById("splunk-spl").value = sp.spl_query;
+  document.getElementById("splunk-status-msg").textContent = sp.has_token
+    ? `Token stored (${sp.token_preview})`
+    : `Mode: ${sp.mode.toUpperCase()}`;
 }
+
+document.getElementById("btn-save-splunk")?.addEventListener("click", async () => {
+  const res = await api("/api/splunk/config", {
+    method: "PUT",
+    body: JSON.stringify({
+      mode: document.getElementById("splunk-mode").value,
+      base_url: document.getElementById("splunk-url").value,
+      default_index: document.getElementById("splunk-index").value,
+      spl_query: document.getElementById("splunk-spl").value,
+      verify_ssl: false,
+      api_token: document.getElementById("splunk-token").value || null,
+    }),
+  });
+  document.getElementById("splunk-token").value = "";
+  showToast(`Splunk collector saved (${res.mode})`);
+  await loadSettingsTab();
+});
+
+document.getElementById("btn-pull-splunk")?.addEventListener("click", pullSplunkBatch);
 
 document.getElementById("btn-save-llm").addEventListener("click", async () => {
   const res = await api("/api/settings/llm", {
@@ -944,7 +1045,13 @@ document.getElementById("btn-ingest-log").addEventListener("click", async () => 
   }
   const res = await api("/api/ingest", {
     method: "POST",
-    body: JSON.stringify({ source, raw_log: rawLog, scenario_id: scenarioId, auto_correlate: true }),
+    body: JSON.stringify({
+      source,
+      raw_log: rawLog,
+      scenario_id: scenarioId,
+      tenant_id: currentTenant() || "acme-corp",
+      auto_correlate: true,
+    }),
   });
   document.getElementById("ingest-result").innerHTML = `<div class="code-block">${esc(JSON.stringify(res, null, 2))}</div>`;
   showToast(`Ingested ${res.alert_id} (${res.severity.toUpperCase()})`);

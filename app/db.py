@@ -38,17 +38,27 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS alerts (
                 id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL DEFAULT 'acme-corp',
                 title TEXT NOT NULL,
                 source TEXT NOT NULL,
                 category TEXT NOT NULL,
                 severity TEXT NOT NULL,
                 risk_score INTEGER NOT NULL,
+                ml_anomaly_score INTEGER NOT NULL DEFAULT 0,
+                ml_factors_json TEXT NOT NULL DEFAULT '[]',
+                prompt_injection_flagged INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'open',
                 scenario_id TEXT,
                 raw_log_json TEXT NOT NULL,
@@ -64,10 +74,12 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS incidents (
                 id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL DEFAULT 'acme-corp',
                 title TEXT NOT NULL,
                 category TEXT NOT NULL,
                 severity TEXT NOT NULL,
                 risk_score INTEGER NOT NULL,
+                ml_peak_score INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'open',
                 scenario_id TEXT,
                 entities_json TEXT NOT NULL,
@@ -117,6 +129,8 @@ def init_db() -> None:
                 alert_id TEXT,
                 mode TEXT NOT NULL,
                 status TEXT NOT NULL,
+                approval_status TEXT NOT NULL DEFAULT 'approved',
+                approved_by TEXT NOT NULL DEFAULT 'SOC Analyst',
                 steps_log_json TEXT NOT NULL,
                 executed_at TEXT NOT NULL
             );
@@ -147,8 +161,29 @@ def init_db() -> None:
                 api_key TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS splunk_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL DEFAULT 'simulated',
+                base_url TEXT NOT NULL,
+                default_index TEXT NOT NULL,
+                spl_query TEXT NOT NULL,
+                verify_ssl INTEGER NOT NULL DEFAULT 0,
+                api_token TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
             """
         )
+
+        # Safe migrations for pre-existing DB files
+        _ensure_column(conn, "alerts", "tenant_id", "TEXT NOT NULL DEFAULT 'acme-corp'")
+        _ensure_column(conn, "alerts", "ml_anomaly_score", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "alerts", "ml_factors_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "alerts", "prompt_injection_flagged", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "incidents", "tenant_id", "TEXT NOT NULL DEFAULT 'acme-corp'")
+        _ensure_column(conn, "incidents", "ml_peak_score", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "playbook_runs", "approval_status", "TEXT NOT NULL DEFAULT 'approved'")
+        _ensure_column(conn, "playbook_runs", "approved_by", "TEXT NOT NULL DEFAULT 'SOC Analyst'")
 
         # Ensure default LLM config exists
         row = conn.execute("SELECT id FROM llm_config WHERE id = 1").fetchone()
@@ -156,7 +191,27 @@ def init_db() -> None:
             conn.execute(
                 """
                 INSERT INTO llm_config (id, provider, model, endpoint_url, api_key, updated_at)
-                VALUES (1, 'local_fallback', 'aegis-analyst-deterministic-v1', '', '', ?)
+                VALUES (1, 'local_fallback', 'sentinelai-analyst-v2', '', '', ?)
+                """,
+                (utc_now(),),
+            )
+
+        # Ensure default Splunk config exists
+        srow = conn.execute("SELECT id FROM splunk_config WHERE id = 1").fetchone()
+        if not srow:
+            conn.execute(
+                """
+                INSERT INTO splunk_config (id, mode, base_url, default_index, spl_query, verify_ssl, api_token, updated_at)
+                VALUES (
+                    1,
+                    'simulated',
+                    'https://splunk.corp.local:8089',
+                    'security',
+                    'search index=security OR index=endpoint (EventCode=4625 OR EventCode=4624 OR EventCode=4688 OR "sudo") | head 10',
+                    0,
+                    '',
+                    ?
+                )
                 """,
                 (utc_now(),),
             )

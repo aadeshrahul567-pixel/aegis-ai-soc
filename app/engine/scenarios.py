@@ -242,6 +242,7 @@ def replay_scenario(
     scenario_id: str,
     stage_index: int | None = None,
     auto_soar: bool = False,
+    tenant_id: str = "acme-corp",
 ) -> dict[str, Any]:
     scn = SCENARIOS.get(scenario_id)
     if not scn:
@@ -265,6 +266,7 @@ def replay_scenario(
             scenario_id=scenario_id,
             auto_correlate=True,
             auto_soar=auto_soar and (st == selected[-1]),
+            tenant_id=tenant_id,
         )
         res["stage_name"] = st["stage_name"]
         results.append(res)

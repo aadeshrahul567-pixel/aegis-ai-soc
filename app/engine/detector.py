@@ -303,19 +303,19 @@ def _register_entity_states(conn: sqlite3.Connection, category: str, entities: d
 
 
 def _find_correlatable_incident(
-    conn: sqlite3.Connection, scenario_id: str | None, category: str, entities: dict[str, Any]
+    conn: sqlite3.Connection, scenario_id: str | None, category: str, entities: dict[str, Any], tenant_id: str = "acme-corp"
 ) -> sqlite3.Row | None:
     if scenario_id:
         row = conn.execute(
-            "SELECT * FROM incidents WHERE scenario_id = ? AND status IN ('open', 'investigating') ORDER BY updated_at DESC LIMIT 1",
-            (scenario_id,),
+            "SELECT * FROM incidents WHERE tenant_id = ? AND scenario_id = ? AND status IN ('open', 'investigating') ORDER BY updated_at DESC LIMIT 1",
+            (tenant_id, scenario_id),
         ).fetchone()
         if row:
             return row
 
     rows = conn.execute(
-        "SELECT * FROM incidents WHERE status IN ('open', 'investigating') AND category = ? ORDER BY updated_at DESC LIMIT 10",
-        (category,),
+        "SELECT * FROM incidents WHERE tenant_id = ? AND status IN ('open', 'investigating') AND category = ? ORDER BY updated_at DESC LIMIT 10",
+        (tenant_id, category),
     ).fetchall()
     cur_keys = set(entities.get("users", []) + entities.get("hosts", []) + entities.get("iam_roles", []) + entities.get("packages", []))
     if not cur_keys:
@@ -384,16 +384,35 @@ def analyze_and_ingest(
     scenario_id: str | None = None,
     auto_correlate: bool = True,
     auto_soar: bool = False,
+    tenant_id: str = "acme-corp",
 ) -> dict[str, Any]:
+    from app.engine.ml_detector import get_anomaly_detector
+    from app.engine.rag_kb import sanitize_untrusted_log
+
     now = utc_now()
     log_obj = _normalize_raw_log(raw_log)
     entities = _extract_entities(source, log_obj)
     ioc_matches = _match_iocs(conn, entities, json.dumps(log_obj))
     det = _evaluate_detections(source, log_obj, entities, ioc_matches)
 
+    # OWASP LLM01 Prompt-Injection Scan on untrusted log payload
+    guard = sanitize_untrusted_log(log_obj)
+    prompt_injection_flagged = 1 if guard["prompt_injection_detected"] else 0
+    if prompt_injection_flagged:
+        det["reasons"].append("OWASP LLM01 Guardrail: Prompt-injection pattern neutralized in raw log payload.")
+        det["risk_score"] = min(100, det["risk_score"] + 25)
+        det["severity"] = score_to_severity(det["risk_score"])
+
+    # Scikit-learn IsolationForest Anomaly Scoring
+    ml_res = get_anomaly_detector().score(log_obj, ioc_match_count=len(ioc_matches))
+    ml_score = int(ml_res["ml_anomaly_score"])
+    blended_score = min(100, max(det["risk_score"], int(0.65 * det["risk_score"] + 0.35 * ml_score)))
+    det["risk_score"] = blended_score
+    det["severity"] = score_to_severity(blended_score)
+
     alert_id = f"ALT-{uuid.uuid4().hex[:8].upper()}"
     ai_triage_summary = (
-        f"[{det['severity'].upper()} | Score {det['risk_score']}] "
+        f"[{det['severity'].upper()} | Risk {det['risk_score']} | ML Anomaly {ml_score}] "
         + " ".join(det["reasons"][:2])
         + (f" MITRE: {', '.join(det['techniques'])}." if det["techniques"] else "")
     )
@@ -401,18 +420,24 @@ def analyze_and_ingest(
     conn.execute(
         """
         INSERT INTO alerts (
-            id, title, source, category, severity, risk_score, status, scenario_id,
-            raw_log_json, entities_json, ioc_matches_json, mitre_tactics_json,
-            mitre_techniques_json, detection_reasons_json, ai_triage_summary, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, tenant_id, title, source, category, severity, risk_score,
+            ml_anomaly_score, ml_factors_json, prompt_injection_flagged,
+            status, scenario_id, raw_log_json, entities_json, ioc_matches_json,
+            mitre_tactics_json, mitre_techniques_json, detection_reasons_json,
+            ai_triage_summary, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             alert_id,
+            tenant_id,
             det["title"],
             source,
             det["category"],
             det["severity"],
             det["risk_score"],
+            ml_score,
+            json.dumps(ml_res["ml_factors"]),
+            prompt_injection_flagged,
             scenario_id,
             json.dumps(log_obj),
             json.dumps(entities),
@@ -427,17 +452,24 @@ def analyze_and_ingest(
     )
 
     _register_entity_states(conn, det["category"], entities)
-    record_audit(conn, "DetectionEngine", "ALERT_CREATED", alert_id, f"{det['title']} (score={det['risk_score']})")
+    record_audit(
+        conn,
+        "DetectionEngine",
+        "ALERT_CREATED",
+        alert_id,
+        f"[{tenant_id}] {det['title']} (risk={det['risk_score']}, ml={ml_score})",
+    )
 
     incident_id: str | None = None
     if auto_correlate and det["risk_score"] >= 35:
-        existing_inc = _find_correlatable_incident(conn, scenario_id, det["category"], entities)
+        existing_inc = _find_correlatable_incident(conn, scenario_id, det["category"], entities, tenant_id=tenant_id)
         if existing_inc:
             incident_id = existing_inc["id"]
             merged_ent = _merge_entities(json_loads(existing_inc["entities_json"], {}), entities)
             existing_chain = json_loads(existing_inc["mitre_chain_json"], [])
             merged_chain = existing_chain + [t for t in det["techniques"] if t not in existing_chain]
             new_score = min(100, max(existing_inc["risk_score"], det["risk_score"]) + 4)
+            new_ml_peak = max(existing_inc["ml_peak_score"], ml_score)
             new_sev = score_to_severity(new_score)
             new_title = det["title"] if det["risk_score"] >= existing_inc["risk_score"] else existing_inc["title"]
             brief = _build_local_incident_brief(
@@ -446,7 +478,7 @@ def analyze_and_ingest(
             conn.execute(
                 """
                 UPDATE incidents
-                SET title = ?, severity = ?, risk_score = ?, entities_json = ?,
+                SET title = ?, severity = ?, risk_score = ?, ml_peak_score = ?, entities_json = ?,
                     mitre_chain_json = ?, ai_brief_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
@@ -454,6 +486,7 @@ def analyze_and_ingest(
                     new_title,
                     new_sev,
                     new_score,
+                    new_ml_peak,
                     json.dumps(merged_ent),
                     json.dumps(merged_chain),
                     json.dumps(brief),
@@ -470,16 +503,18 @@ def analyze_and_ingest(
             conn.execute(
                 """
                 INSERT INTO incidents (
-                    id, title, category, severity, risk_score, status, scenario_id,
+                    id, tenant_id, title, category, severity, risk_score, ml_peak_score, status, scenario_id,
                     entities_json, mitre_chain_json, ai_brief_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     incident_id,
+                    tenant_id,
                     det["title"],
                     det["category"],
                     det["severity"],
                     det["risk_score"],
+                    ml_score,
                     scenario_id,
                     json.dumps(merged_ent),
                     json.dumps(det["techniques"]),
@@ -488,7 +523,7 @@ def analyze_and_ingest(
                     now,
                 ),
             )
-            record_audit(conn, "CorrelationEngine", "INCIDENT_OPENED", incident_id, det["title"])
+            record_audit(conn, "CorrelationEngine", "INCIDENT_OPENED", incident_id, f"[{tenant_id}] {det['title']}")
 
         conn.execute(
             "INSERT OR IGNORE INTO incident_alerts (incident_id, alert_id) VALUES (?, ?)",
@@ -503,11 +538,15 @@ def analyze_and_ingest(
 
     return {
         "alert_id": alert_id,
+        "tenant_id": tenant_id,
         "incident_id": incident_id,
         "title": det["title"],
         "category": det["category"],
         "severity": det["severity"],
         "risk_score": det["risk_score"],
+        "ml_anomaly_score": ml_score,
+        "ml_factors": ml_res["ml_factors"],
+        "prompt_injection_flagged": bool(prompt_injection_flagged),
         "ioc_matches": ioc_matches,
         "mitre_tactics": det["tactics"],
         "mitre_techniques": det["techniques"],

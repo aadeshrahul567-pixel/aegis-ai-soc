@@ -8,12 +8,14 @@ AlertStatus = Literal["open", "investigating", "contained", "resolved", "false_p
 IncidentStatus = Literal["open", "investigating", "contained", "resolved"]
 LLMProvider = Literal["local_fallback", "gemini", "openai", "ollama"]
 PlaybookMode = Literal["dry_run", "simulate_live"]
+SplunkMode = Literal["simulated", "live"]
 
 
 class LogIngestRequest(BaseModel):
-    source: str = Field(..., description="Telemetry source e.g. okta, crowdstrike, aws_cloudtrail, zeek_dns, cicd")
+    source: str = Field(..., description="Telemetry source e.g. splunk:WinEventLog:Security, okta, crowdstrike, aws_cloudtrail")
     raw_log: dict[str, Any] | str = Field(..., description="Raw event JSON payload or syslog string")
     scenario_id: Optional[str] = Field(default=None, description="Optional scenario tag")
+    tenant_id: str = Field(default="acme-corp", description="Tenant / customer organization identifier")
     auto_correlate: bool = Field(default=True, description="Automatically correlate into incidents")
     auto_soar: bool = Field(default=False, description="Automatically run matching enabled auto-playbooks")
 
@@ -48,7 +50,14 @@ class PlaybookRunRequest(BaseModel):
     incident_id: Optional[str] = None
     alert_id: Optional[str] = None
     mode: PlaybookMode = "dry_run"
+    approved_by: str = "SOC Analyst"
     target_override: Optional[dict[str, Any]] = None
+
+
+class PlaybookApproveRequest(BaseModel):
+    incident_id: str
+    approved_by: str = "Tier-2 SOC Lead"
+    note: Optional[str] = None
 
 
 class PlaybookToggleRequest(BaseModel):
@@ -72,10 +81,26 @@ class LLMConfigUpdate(BaseModel):
     api_key: Optional[str] = None
 
 
+class SplunkConfigUpdate(BaseModel):
+    mode: SplunkMode = "simulated"
+    base_url: str = "https://splunk.corp.local:8089"
+    default_index: str = "security"
+    spl_query: str = 'search index=security OR index=endpoint (EventCode=4625 OR EventCode=4624 OR EventCode=4688 OR "sudo") | head 10'
+    verify_ssl: bool = False
+    api_token: Optional[str] = None
+
+
+class SplunkPullRequest(BaseModel):
+    spl_query: Optional[str] = None
+    limit: int = Field(default=10, ge=1, le=50)
+    tenant_id: str = "acme-corp"
+
+
 class ScenarioRunRequest(BaseModel):
     scenario_id: str
     stage_index: Optional[int] = Field(
         default=None,
         description="If provided, replay only that 0-based stage; otherwise replay full multi-stage attack chain.",
     )
+    tenant_id: str = "acme-corp"
     auto_soar: bool = False

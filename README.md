@@ -1,30 +1,27 @@
-# AegisAI SOC — AI-Powered Security Operations & Threat Intelligence Platform
+# SentinelAI — AI-Powered Security Operations & Splunk Threat Intelligence Platform
 
-AegisAI SOC is a full-stack, Python-native Security Operations Center (SOC), Threat Intelligence, and SOAR platform built for real-world enterprise attack detection, multi-stage incident correlation, AI-assisted triage, and automated containment.
+SentinelAI is an AI-powered SOC analyst, Splunk SIEM intelligence, and SOAR platform that collects security telemetry, runs rule-based + `scikit-learn` IsolationForest ML anomaly detection, correlates multi-stage incidents, retrieves RAG security knowledge & SPL hunting queries, and executes human-approved containment playbooks.
 
-## Core Capabilities
+## Core Architecture
 
-- **Live Telemetry Ingestion & Correlation**: Normalizes Okta/Entra ID, CrowdStrike/Sysmon EDR, AWS CloudTrail, Zeek DNS, and CI/CD logs; extracts entities (users, hosts, IPs, domains, SHA256 hashes, IAM roles, packages); matches Threat Intel IOCs; maps MITRE ATT&CK tactics/techniques; and correlates multi-stage alerts into Incidents.
-- **4 Pre-Loaded Real-World Enterprise Scenarios**:
-  1. `SCN-IDENTITY-ATO` — Credential Stuffing, Impossible Travel & MFA Fatigue Bypass + OAuth/Inbox Persistence
-  2. `SCN-ENDPOINT-RANSOM` — Spearphishing Macro -> Encoded PowerShell -> LSASS Dump -> Lateral Movement -> Shadow Copy Wipe
-  3. `SCN-CLOUD-EXFIL` — AWS IAM Privilege Escalation -> Cross-Account Role Assumption -> Bulk S3 PII Exfiltration
-  4. `SCN-SUPPLY-C2` — Trojanized Dependency Post-Install -> `.env` Secret Theft -> Low-Jitter C2 Beaconing
-- **Threat Intelligence & MITRE ATT&CK Heatmap**: Pre-seeded IOC repository, raw-text IOC extractor/enricher, custom IOC submission, and live MITRE ATT&CK coverage heatmap.
-- **Automated SOAR Playbooks**: Dry-run and simulated live containment playbooks (`PB-IDENTITY-LOCKDOWN`, `PB-ENDPOINT-ISOLATE`, `PB-CLOUD-IAM-CONTAIN`, `PB-NET-C2-SINKHOLE`) that update tracked asset/identity states and write immutable audit logs.
-- **Pluggable AI Engine**: Works out of the box with a zero-dependency deterministic AI Analyst, or connects to **Google Gemini**, **OpenAI**, or **Ollama** with automatic fallback.
+- **Splunk SIEM Collector** (`app/engine/splunk_connector.py`): Connects to Splunk Enterprise / Cloud REST API (`/services/search/jobs`) via Bearer Token or runs the built-in Splunk Enterprise lab (`WinEventLog:Security` EventCode 4625/4624/4688/4663, `linux_secure`, `aws:cloudtrail`, `stream:dns`).
+- **ML Anomaly Detection** (`app/engine/ml_detector.py`): Unsupervised `IsolationForest` anomaly scoring (`scikit-learn` with pure-Python IsolationForest fallback) blended with deterministic behavioral rules and Threat Intel IOC matching.
+- **RAG Security Knowledge Base & OWASP LLM01 Guardrails** (`app/engine/rag_kb.py`): Retrieves MITRE ATT&CK STIX-style guidance and Splunk SPL hunting queries; scans and isolates untrusted log payloads to prevent prompt injection.
+- **Human-Approved SOAR Playbooks & Multi-Tenancy** (`app/engine/soar.py`): Multi-tenant (`tenant_id`) alert/incident isolation, dry-run simulation, `POST /api/playbooks/{id}/approve` human-approval workflow, and immutable audit logs.
+- **Multi-Theme Enterprise UI**: Switchable **Obsidian**, **Cyber**, and **Daylight** themes, `Ctrl+K` Command Palette, SVG Risk Velocity & Attack Topology Graphs, and live Splunk pull.
 
-## Quick Start
+## Live Demo & API
+
+- **Health Check:** `GET /api/health`
+- **Splunk SIEM Pull:** `POST /api/splunk/pull`
+- **Event Ingestion:** `POST /api/events` (and `POST /api/ingest`)
+- **AI Investigation:** `POST /api/investigate/{incident_id}`
+- **Human Playbook Approval:** `POST /api/playbooks/{playbook_id}/approve`
+- **SOC Metrics:** `GET /api/metrics`
+
+## Run Locally & Test
 
 ```powershell
-cd C:\Users\aades\.gemini\antigravity\scratch\aegis-ai-soc
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-Open `http://127.0.0.1:8000` in your browser.
-
-## Run Tests
-
-```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
