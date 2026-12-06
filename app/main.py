@@ -217,6 +217,8 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     response.headers["Content-Security-Policy"] = CSP_POLICY
     if path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif path in ("/", "/mobile", "/mobile-agent") or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     if is_production_env() or request.headers.get("x-forwarded-proto", "").lower() == "https":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
