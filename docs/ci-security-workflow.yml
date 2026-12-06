@@ -1,0 +1,49 @@
+name: SentinelAI DevSecOps Security Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  security-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Static Security Analysis (Bandit)
+        run: bandit -r app collectors -ll -ii
+
+      - name: Dependency Vulnerability Audit (pip-audit)
+        run: pip-audit -r requirements.txt --strict
+
+      - name: Hardcoded Secret Scan
+        run: |
+          python -c "
+          import pathlib, re, sys
+          bad = []
+          pats = [re.compile(r'sk-[A-Za-z0-9]{20,}'), re.compile(r'AIza[0-9A-Za-z_-]{25,}'), re.compile(r'AKIA[0-9A-Z]{16}')]
+          for p in pathlib.Path('.').rglob('*'):
+              if p.is_file() and not any(x in p.parts for x in ('.git', '.venv', 'tests')):
+                  txt = p.read_text(errors='ignore')
+                  for rx in pats:
+                      if rx.search(txt):
+                          bad.append(str(p))
+          if bad:
+              print('Potential secrets found:', bad); sys.exit(1)
+          print('Secret scan passed.')
+          "
+
+      - name: Run Functional & Security Test Suite
+        run: pytest -v

@@ -117,13 +117,12 @@
             <span class="notif-dot" id="notif-dot"></span>
           </button>
 
-          <div class="user-chip">
+          <div class="user-chip" id="auth-user-chip">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-            <select class="ctl-select" id="role-select" style="border:none;padding:0;background:transparent;" title="Active Role">
-              <option value="lead">Tier-3 SOC Lead</option>
-              <option value="analyst">SOC Analyst</option>
-              <option value="auditor">Read-Only Auditor</option>
-            </select>
+            <span id="auth-user-label" style="font-size:12px;">Not Signed In</span>
+            <span class="badge sev-info" id="auth-role-badge">GUEST</span>
+            <button class="btn btn-sm" id="btn-open-mfa" type="button" style="padding:2px 7px;font-size:11px;">MFA</button>
+            <button class="btn btn-sm" id="btn-logout" type="button" style="padding:2px 7px;font-size:11px;">Sign Out</button>
           </div>
 
           <button class="icon-btn" id="btn-shortcut-settings" type="button" title="Settings">
@@ -195,7 +194,7 @@
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">E. MITRE ATT&amp;CK Overview</h2>
-              <button class="btn btn-sm" onclick="navigateTo('mitre')">Open Full Matrix</button>
+              <button class="btn btn-sm" id="btn-open-mitre-from-ov" type="button">Open Full Matrix</button>
             </div>
             <div id="ov-mitre-summary" class="mitre-grid"></div>
           </div>
@@ -310,6 +309,7 @@
           </div>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <button class="btn btn-primary btn-sm" id="btn-agent-hunt" type="button">Run Cyber Agent Hunt</button>
             <button class="btn btn-primary btn-sm ai-act-btn" data-action="investigate">Investigate Incident</button>
             <button class="btn btn-sm ai-act-btn" data-action="summary">Generate Summary</button>
             <button class="btn btn-sm ai-act-btn" data-action="explain">Explain Detection</button>
@@ -317,6 +317,8 @@
             <button class="btn btn-sm" id="btn-ai-export-report">Generate Incident Report</button>
             <button class="btn btn-sm ai-act-btn" data-action="remediate">Recommend Remediation</button>
           </div>
+
+          <div class="card" id="agent-hunt-panel" style="margin-bottom:12px;display:none;"></div>
 
           <div class="ai-workspace-grid">
             <!-- LEFT PANEL -->
@@ -452,13 +454,13 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-sm role-write" id="btn-purge-assets-sim" type="button">Purge Simulated Endpoints</button>
-              <button class="btn btn-sm" onclick="navigateTo('integrations')">Connect New Endpoint</button>
+              <button class="btn btn-sm" id="btn-assets-connect" type="button">Connect New Endpoint</button>
             </div>
           </div>
           <div class="card" style="margin-bottom:14px;">
             <div class="card-head">
               <h2 class="card-title">Connected Windows, Linux &amp; Mobile Endpoint Devices</h2>
-              <button class="btn btn-sm" onclick="loadAssetsPage()">Refresh Devices</button>
+              <button class="btn btn-sm" id="btn-assets-refresh" type="button">Refresh Devices</button>
             </div>
             <div class="table-wrap">
               <table>
@@ -609,7 +611,7 @@
               <div class="page-sub">SOC operational KPIs, MTTD/MTTR, analyst performance, CSV &amp; PDF exports</div>
             </div>
             <div style="display:flex;gap:8px;">
-              <a class="btn btn-sm" id="btn-export-csv" href="/api/reports/export">Export CSV</a>
+              <button class="btn btn-sm" id="btn-export-csv" type="button">Export CSV</button>
               <button class="btn btn-primary btn-sm" id="btn-export-pdf" type="button">Export / Print PDF</button>
             </div>
           </div>
@@ -650,6 +652,51 @@
               <button class="btn btn-primary btn-sm role-write" id="btn-set-ingest" style="margin-top:8px;">Ingest Event</button>
             </div>
           </div>
+
+          <div class="grid-2" style="margin-top:14px;">
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Collector &amp; Webhook API Tokens</h2>
+                <button class="btn btn-sm role-engineer" id="btn-create-ctoken" type="button">Issue Scoped Token</button>
+              </div>
+              <div class="form-grid" style="margin-bottom:8px;">
+                <div><label>Token Name</label><input id="set-ctok-name" placeholder="Windows-Laptop-Prod" /></div>
+                <div><label>Scope</label><select id="set-ctok-scope"><option value="all">All Collectors</option><option value="endpoint">Endpoint Only</option><option value="splunk">Splunk Webhook</option><option value="sentinel">Sentinel Webhook</option></select></div>
+              </div>
+              <div class="code-block" id="set-ctok-created" style="display:none;margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Prefix</th><th>Name</th><th>Scope</th><th>Tenant</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="set-ctok-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">User Access &amp; RBAC Accounts (Admin)</h2>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Email</th><th>Role</th><th>Tenant</th><th>MFA</th><th>State</th></tr></thead>
+                  <tbody id="admin-users-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px;">
+            <div class="card-head">
+              <h2 class="card-title">Security Monitoring &amp; Hash-Chained Audit Log</h2>
+              <span class="badge sev-low" id="audit-chain-status">Verifying...</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Request ID</th></tr></thead>
+                <tbody id="set-audit-body"></tbody>
+              </table>
+            </div>
+          </div>
         </section>
       </main>
     </div>
@@ -679,6 +726,77 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button class="btn btn-sm" id="btn-confirm-cancel" type="button">Cancel</button>
         <button class="btn btn-danger btn-sm" id="btn-confirm-ok" type="button">Approve &amp; Execute</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AUTHENTICATION GATE MODAL -->
+  <div class="modal-backdrop open" id="auth-gate" style="background:rgba(11,18,32,0.96);z-index:200;">
+    <div class="modal-box" style="max-width:420px;">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        </div>
+        <div>
+          <h2 style="margin:0;font-size:16px;">SentinelAI SOC Sign In</h2>
+          <div class="muted">Zero-Trust RBAC &amp; Tenant-Scoped Operations</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:6px;margin-bottom:12px;">
+        <button class="btn btn-primary btn-sm" id="auth-tab-login" type="button">Sign In</button>
+        <button class="btn btn-sm" id="auth-tab-register" type="button">Register (Viewer)</button>
+        <button class="btn btn-sm" id="auth-tab-reset" type="button">Reset Password</button>
+      </div>
+
+      <form id="auth-login-form">
+        <label>Work Email</label>
+        <input id="login-email" type="email" autocomplete="username" placeholder="admin@sentinelai.local" required />
+        <label style="margin-top:8px;display:block;">Password</label>
+        <input id="login-password" type="password" autocomplete="current-password" required />
+        <label style="margin-top:8px;display:block;">MFA 6-Digit Code (if enabled)</label>
+        <input id="login-totp" type="text" inputmode="numeric" maxlength="10" placeholder="Optional unless MFA enabled" />
+        <button class="btn btn-primary" type="submit" style="width:100%;margin-top:12px;">Sign In</button>
+      </form>
+
+      <form id="auth-register-form" style="display:none;">
+        <label>Display Name</label>
+        <input id="reg-name" type="text" required />
+        <label style="margin-top:8px;display:block;">Work Email</label>
+        <input id="reg-email" type="email" required />
+        <label style="margin-top:8px;display:block;">Tenant ID</label>
+        <input id="reg-tenant" type="text" value="acme-corp" required />
+        <label style="margin-top:8px;display:block;">Strong Password (12+ chars, upper/lower/digit/symbol)</label>
+        <input id="reg-password" type="password" autocomplete="new-password" required />
+        <button class="btn btn-primary" type="submit" style="width:100%;margin-top:12px;">Create Account</button>
+      </form>
+
+      <form id="auth-reset-form" style="display:none;">
+        <label>Account Email</label>
+        <input id="rst-email" type="email" required />
+        <button class="btn btn-sm" id="btn-req-reset" type="button" style="margin-top:8px;">Request Reset Token</button>
+        <label style="margin-top:8px;display:block;">Reset Token</label>
+        <input id="rst-token" type="text" />
+        <label style="margin-top:8px;display:block;">New Strong Password</label>
+        <input id="rst-newpw" type="password" />
+        <button class="btn btn-primary" type="submit" style="width:100%;margin-top:12px;">Confirm Password Reset</button>
+      </form>
+
+      <div class="muted" id="auth-error" style="color:var(--critical);margin-top:10px;font-size:12px;"></div>
+    </div>
+  </div>
+
+  <!-- MFA ENROLLMENT MODAL -->
+  <div class="modal-backdrop" id="mfa-modal-backdrop">
+    <div class="modal-box" style="max-width:440px;">
+      <h3 style="margin:0 0 8px;font-size:15px;">Two-Factor Authentication (TOTP MFA)</h3>
+      <p class="muted" style="margin:0 0 10px;">Add the secret below to Google Authenticator, Microsoft Authenticator, or 1Password, then enter a 6-digit code to activate.</p>
+      <pre class="code-block" id="mfa-secret-box">Generating MFA secret...</pre>
+      <label style="margin-top:8px;display:block;">6-Digit Verification Code</label>
+      <input id="mfa-verify-code" inputmode="numeric" maxlength="10" placeholder="123456" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button class="btn btn-sm" id="btn-mfa-close" type="button">Close</button>
+        <button class="btn btn-primary btn-sm" id="btn-mfa-activate" type="button">Activate MFA</button>
       </div>
     </div>
   </div>

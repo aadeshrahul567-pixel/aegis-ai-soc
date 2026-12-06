@@ -11,6 +11,49 @@ PlaybookMode = Literal["dry_run", "simulate_live"]
 SplunkMode = Literal["simulated", "live"]
 
 
+UserRole = Literal["admin", "security_engineer", "soc_analyst", "viewer"]
+CollectorScope = Literal["endpoint", "splunk", "sentinel", "all"]
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    display_name: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=12, max_length=128)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+    totp_code: str = Field(default="", max_length=12)
+
+
+class MFAVerifyRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    reset_token: str = Field(..., min_length=12, max_length=256)
+    new_password: str = Field(..., min_length=12, max_length=128)
+
+
+class UserRoleUpdateRequest(BaseModel):
+    role: Optional[UserRole] = None
+    tenant_id: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    is_active: Optional[bool] = None
+    unlock: Optional[bool] = None
+
+
+class CollectorTokenCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+    scope: CollectorScope = "all"
+
+
 class LogIngestRequest(BaseModel):
     source: str = Field(..., description="Telemetry source e.g. splunk:WinEventLog:Security, okta, crowdstrike, aws_cloudtrail")
     raw_log: dict[str, Any] | str = Field(..., description="Raw event JSON payload or syslog string")
@@ -77,8 +120,8 @@ class AIInvestigateRequest(BaseModel):
 
 
 class AIChatRequest(BaseModel):
-    incident_id: Optional[str] = None
-    question: str
+    incident_id: Optional[str] = Field(default=None, max_length=64)
+    question: str = Field(..., min_length=1, max_length=1000)
 
 
 class LLMConfigUpdate(BaseModel):
@@ -119,12 +162,12 @@ class SentinelPullRequest(BaseModel):
 
 
 class EndpointTelemetryBatch(BaseModel):
-    hostname: str
+    hostname: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
     os_type: Literal["Windows", "Linux", "macOS", "Android", "iOS"] = "Windows"
-    ip_address: str = "127.0.0.1"
-    agent_version: str = "1.0.0"
-    tenant_id: str = "acme-corp"
-    events: list[dict[str, Any] | str] = Field(default_factory=list)
+    ip_address: str = Field(default="127.0.0.1", max_length=64)
+    agent_version: str = Field(default="1.0.0", max_length=32)
+    tenant_id: str = Field(default="acme-corp", max_length=64)
+    events: list[dict[str, Any] | str] = Field(default_factory=list, max_length=100)
 
 
 class AgentActionRequest(BaseModel):

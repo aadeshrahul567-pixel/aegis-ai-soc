@@ -1,7 +1,9 @@
 const appState = {
   page: "overview",
   tenant: "",
-  role: "lead",
+  role: "viewer",
+  user: null,
+  csrfToken: "",
   dashboard: null,
   alerts: [],
   alertPage: 1,
@@ -18,7 +20,8 @@ function esc(val) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function fmtTime(iso) {
@@ -33,11 +36,27 @@ function toast(msg) {
   setTimeout(() => el.classList.remove("show"), 3000);
 }
 
+function showAuthGate(errText = "") {
+  appState.user = null;
+  appState.csrfToken = "";
+  appState.role = "viewer";
+  document.getElementById("auth-user-label").textContent = "Not Signed In";
+  document.getElementById("auth-role-badge").textContent = "GUEST";
+  document.getElementById("auth-error").textContent = errText;
+  document.getElementById("auth-gate").classList.add("open");
+}
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  const method = (opts.method || "GET").toUpperCase();
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (appState.csrfToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    headers["X-CSRF-Token"] = appState.csrfToken;
+  }
+  const res = await fetch(path, { ...opts, method, headers, credentials: "same-origin" });
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    showAuthGate("Session expired or authentication required.");
+    throw new Error("Authentication required");
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || "API request failed");
@@ -56,16 +75,25 @@ function stPill(st) {
 }
 
 function applyRolePermissions() {
-  const readOnly = appState.role === "auditor";
+  const r = appState.user?.role || "viewer";
+  const canAnalyst = ["admin", "security_engineer", "soc_analyst"].includes(r);
+  const canEngineer = ["admin", "security_engineer"].includes(r);
   document.querySelectorAll(".role-write").forEach((el) => {
-    el.disabled = readOnly;
-    if (readOnly) el.title = "Read-Only Auditor role cannot execute mutations";
+    el.disabled = !canAnalyst;
+    if (!canAnalyst) el.title = "Viewer role cannot execute mutations";
+    else el.removeAttribute("title");
+  });
+  document.querySelectorAll(".role-engineer").forEach((el) => {
+    el.disabled = !canEngineer;
+    if (!canEngineer) el.title = "Admin or Security Engineer role required";
     else el.removeAttribute("title");
   });
 }
 
 function openConfirm(title, body, onConfirm) {
-  if (appState.role === "auditor") return toast("Read-Only Auditor role cannot approve or run actions.");
+  if (!["admin", "security_engineer", "soc_analyst"].includes(appState.user?.role || "viewer")) {
+    return toast("Read-Only Viewer role cannot approve or run actions.");
+  }
   document.getElementById("confirm-title").textContent = title;
   document.getElementById("confirm-body").textContent = body;
   appState.confirmCallback = onConfirm;
@@ -123,11 +151,9 @@ document.getElementById("timerange-select").addEventListener("change", (e) => {
   document.getElementById("ov-timerange-label").textContent = e.target.options[e.target.selectedIndex].text;
 });
 
-document.getElementById("role-select").addEventListener("change", (e) => {
-  appState.role = e.target.value;
-  applyRolePermissions();
-  toast(`Active role switched to ${e.target.options[e.target.selectedIndex].text}`);
-});
+document.getElementById("btn-open-mitre-from-ov").addEventListener("click", () => navigateTo("mitre"));
+document.getElementById("btn-assets-connect").addEventListener("click", () => navigateTo("integrations"));
+document.getElementById("btn-assets-refresh").addEventListener("click", () => loadAssetsPage());
 
 // Notification Center
 document.getElementById("btn-notifs").addEventListener("click", () => {
@@ -381,7 +407,7 @@ function renderAlertsTable() {
   document.getElementById("alerts-table-body").innerHTML = slice.length
     ? slice
         .map(
-          (a) => `<tr class="clickable" onclick="openAlertDrawer('${esc(a.id)}')">
+          (a) => `<tr class="clickable" data-act="open-alert" data-id="${esc(a.id)}">
             <td class="mono">${esc(a.id)}</td>
             <td class="mono muted">${fmtTime(a.created_at)}</td>
             <td>${sevBadge(a.severity)}</td>
@@ -420,7 +446,7 @@ window.openAlertDrawer = function (alertId) {
   drawer.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <div><span class="mono muted">${esc(a.id)}</span><h2 style="margin:2px 0 0;font-size:16px;">${esc(a.title)}</h2></div>
-      <button class="btn btn-sm" onclick="document.getElementById('alert-drawer-backdrop').classList.remove('open')">Close</button>
+      <button class="btn btn-sm" data-act="close-drawer" type="button">Close</button>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
       ${sevBadge(a.severity)} ${stPill(a.status)}
@@ -435,9 +461,9 @@ window.openAlertDrawer = function (alertId) {
       <div class="card-title">Normalized Details &amp; MITRE ATT&amp;CK</div>
       <div class="muted" style="margin-top:4px;">Rule: ${esc(a.rule_name)} · Techniques: <span class="mono">${esc((a.mitre_techniques || []).join(", ") || "N/A")}</span></div>
       <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
-        <button class="btn btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'investigating', 'Tier-3 SOC Lead')">Assign to Me &amp; Investigate</button>
-        <button class="btn btn-success btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'resolved', null)">Resolve</button>
-        <button class="btn btn-sm role-write" onclick="updateAlert('${esc(a.id)}', 'false_positive', null)">Mark False Positive</button>
+        <button class="btn btn-sm role-write" data-act="upd-alert" data-id="${esc(a.id)}" data-status="investigating" data-analyst="assign" type="button">Assign to Me &amp; Investigate</button>
+        <button class="btn btn-success btn-sm role-write" data-act="upd-alert" data-id="${esc(a.id)}" data-status="resolved" type="button">Resolve</button>
+        <button class="btn btn-sm role-write" data-act="upd-alert" data-id="${esc(a.id)}" data-status="false_positive" type="button">Mark False Positive</button>
       </div>
     </div>
     <div class="card">
@@ -473,7 +499,7 @@ async function loadIncidentsPage() {
     ? incs
         .map((i) => {
           const assets = (i.entities?.hosts || []).concat(i.entities?.users || []).slice(0, 2).join(", ") || "-";
-          return `<tr class="clickable" onclick="selectIncidentDetail('${esc(i.id)}')">
+          return `<tr class="clickable" data-act="sel-inc" data-id="${esc(i.id)}">
             <td class="mono">${esc(i.id)}</td>
             <td><strong>${esc(i.title)}</strong></td>
             <td>${sevBadge(i.severity)}</td>
@@ -506,12 +532,12 @@ async function renderIncidentDetailCard(incId) {
     <div class="card-head">
       <div><span class="mono muted">${esc(inc.id)}</span> <h2 class="card-title" style="display:inline;margin-left:6px;">${esc(inc.title)}</h2></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <select class="ctl-select role-write" id="inc-lifecycle-sel" onchange="changeIncidentStatus('${esc(inc.id)}', this.value)">
+        <select class="ctl-select role-write" id="inc-lifecycle-sel" data-act="inc-status" data-id="${esc(inc.id)}">
           ${["new", "investigating", "containment_pending", "contained", "resolved", "closed"]
             .map((s) => `<option value="${s}" ${inc.status === s ? "selected" : ""}>${s.replace(/_/g, " ").toUpperCase()}</option>`)
             .join("")}
         </select>
-        <button class="btn btn-primary btn-sm" onclick="appState.selectedIncidentId='${esc(inc.id)}';navigateTo('investigation')">Open in AI Workspace</button>
+        <button class="btn btn-primary btn-sm" data-act="open-ai" data-id="${esc(inc.id)}" type="button">Open in AI Workspace</button>
       </div>
     </div>
     <p style="margin:0 0 10px;">${esc(brief.executive_summary || "")}</p>
@@ -524,7 +550,7 @@ async function renderIncidentDetailCard(incId) {
         <div class="card-title" style="margin-bottom:6px;">Analyst Notes &amp; Evidence</div>
         <div style="display:flex;gap:6px;margin-bottom:8px;">
           <input id="inc-note-input" placeholder="Add investigation note..." />
-          <button class="btn btn-sm role-write" onclick="addIncidentNote('${esc(inc.id)}')">Add Note</button>
+          <button class="btn btn-sm role-write" data-act="add-note" data-id="${esc(inc.id)}" type="button">Add Note</button>
         </div>
         <pre class="code-block">${esc(JSON.stringify(inc.entities, null, 2))}</pre>
       </div>
@@ -622,7 +648,7 @@ async function renderAIWorkspace(incId) {
     <ul style="margin:0 0 12px;padding-left:18px;font-size:12px;">${(brief.recommended_actions || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
     <div style="font-weight:700;font-size:12px;margin-bottom:6px;">Investigation Checklist</div>
     ${checklist.map((c) => `<div style="font-size:12px;padding:3px 0;">${c.done ? "☑" : "☐"} ${esc(c.step)}</div>`).join("")}
-    ${pb ? `<button class="btn btn-danger btn-sm role-write" style="width:100%;margin-top:12px;" onclick="requestPlaybookApproval('${esc(pb.id)}', '${esc(inc.id)}', '${esc(pb.name)}')">Approve &amp; Run ${esc(pb.id)}</button>` : ""}
+    ${pb ? `<button class="btn btn-danger btn-sm role-write" style="width:100%;margin-top:12px;" data-act="approve-pb" data-pbid="${esc(pb.id)}" data-incid="${esc(inc.id)}" data-pbname="${esc(pb.name)}" type="button">Approve &amp; Run ${esc(pb.id)}</button>` : ""}
   `;
   applyRolePermissions();
 }
@@ -663,6 +689,32 @@ async function sendAIChat() {
 }
 document.getElementById("btn-ai-chat-send").addEventListener("click", sendAIChat);
 document.getElementById("ai-chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendAIChat(); });
+
+document.getElementById("btn-agent-hunt").addEventListener("click", async () => {
+  const panel = document.getElementById("agent-hunt-panel");
+  panel.style.display = "block";
+  panel.innerHTML = `<div class="muted">Cybersecurity Agent running read-only log correlation, anomaly detection &amp; AI prompt-injection audit...</div>`;
+  const h = await api("/api/agent/hunt", { method: "POST" });
+  const badgeCls = h.verdict === "CLEAN" ? "sev-low" : h.verdict === "ANOMALOUS_ACTIVITY" ? "sev-high" : "sev-critical";
+  panel.innerHTML = `
+    <div class="card-head">
+      <div><strong>Autonomous Cyber Agent Hunt</strong> <span class="badge ${badgeCls}">${esc(h.verdict)}</span></div>
+      <span class="mono muted">${esc(h.run_id)} · Mode: ${esc(h.ai_security_audit?.agent_mode || "READ_ONLY_SANDBOXED")}</span>
+    </div>
+    <p style="margin:0 0 8px;">${esc(h.summary)}</p>
+    <div class="grid-2" style="margin-bottom:0;">
+      <div>
+        <div class="card-title" style="margin-bottom:4px;">Correlated Chains &amp; Anomalies</div>
+        ${(h.correlated_chains || []).slice(0, 4).map((c) => `<div style="font-size:12px;padding:3px 0;border-bottom:1px solid var(--border);"><span class="mono">${esc(c.pivot_type)}:${esc(c.pivot_value)}</span> · ${c.alert_count} alerts · Risk ${c.peak_risk}/100</div>`).join("") || `<div class="muted">No multi-alert threat chains.</div>`}
+      </div>
+      <div>
+        <div class="card-title" style="margin-bottom:4px;">AI Security &amp; RAG Recommendations</div>
+        <ul style="margin:0;padding-left:18px;font-size:12px;">${(h.recommendations || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      </div>
+    </div>
+  `;
+  toast(`Agent hunt completed (${h.verdict})`);
+});
 
 // --- 5. THREAT INTEL ---
 async function loadIntelPage() {
@@ -714,7 +766,7 @@ async function loadRulesPage() {
         <td class="mono">${esc((r.mitre_techniques || []).join(", "))}</td>
         <td class="mono">${r.hit_count}</td>
         <td><code class="mono" style="font-size:11px;">${esc(r.spl_query)}</code></td>
-        <td><button class="btn btn-sm role-write" onclick="toggleRule('${esc(r.id)}', ${!r.enabled})">${r.enabled ? "Enabled" : "Disabled"}</button></td>
+        <td><button class="btn btn-sm role-engineer" data-act="toggle-rule" data-id="${esc(r.id)}" data-enabled="${!r.enabled}" type="button">${r.enabled ? "Enabled" : "Disabled"}</button></td>
       </tr>`
     )
     .join("");
@@ -782,8 +834,8 @@ async function loadPlaybooksPage() {
         <div class="muted" style="margin-bottom:8px;">${esc(pb.description)}</div>
         <ol style="margin:0 0 10px;padding-left:18px;font-size:12px;">${pb.steps.map((s) => `<li>${esc(s.action)}</li>`).join("")}</ol>
         <div style="display:flex;gap:8px;">
-          <button class="btn btn-sm" onclick="dryRunPlaybook('${esc(pb.id)}')">Dry-Run</button>
-          <button class="btn btn-danger btn-sm role-write" onclick="requestPlaybookApproval('${esc(pb.id)}', document.getElementById('pb-target-inc').value, '${esc(pb.name)}')">Approve &amp; Execute</button>
+          <button class="btn btn-sm" data-act="dry-pb" data-id="${esc(pb.id)}" type="button">Dry-Run</button>
+          <button class="btn btn-danger btn-sm role-write" data-act="approve-pb" data-pbid="${esc(pb.id)}" data-pbname="${esc(pb.name)}" type="button">Approve &amp; Execute</button>
         </div>
       </div>`
     )
@@ -821,13 +873,13 @@ async function loadAssetsPage() {
             <td class="mono muted">${fmtTime(ag.last_seen)}</td>
             <td>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn btn-sm" onclick="viewDeviceLogs('${esc(ag.hostname)}')">View Logs</button>
+                <button class="btn btn-sm" data-act="view-dev" data-host="${esc(ag.hostname)}" type="button">View Logs</button>
                 ${
                   ag.status === "isolated"
-                    ? `<button class="btn btn-success btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'release', '${esc(ag.hostname)}')">Release</button>`
-                    : `<button class="btn btn-danger btn-sm role-write" onclick="deviceAction('${esc(ag.agent_id)}', 'isolate', '${esc(ag.hostname)}')">Isolate</button>`
+                    ? `<button class="btn btn-success btn-sm role-write" data-act="dev-act" data-id="${esc(ag.agent_id)}" data-op="release" data-host="${esc(ag.hostname)}" type="button">Release</button>`
+                    : `<button class="btn btn-danger btn-sm role-write" data-act="dev-act" data-id="${esc(ag.agent_id)}" data-op="isolate" data-host="${esc(ag.hostname)}" type="button">Isolate</button>`
                 }
-                <button class="btn btn-sm role-write" onclick="deviceRemove('${esc(ag.agent_id)}', '${esc(ag.hostname)}')">Remove</button>
+                <button class="btn btn-sm role-engineer" data-act="dev-rm" data-id="${esc(ag.agent_id)}" data-host="${esc(ag.hostname)}" type="button">Remove</button>
               </div>
             </td>
           </tr>`
@@ -858,7 +910,7 @@ window.viewDeviceLogs = async function (hostname) {
   drawer.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <div><span class="mono muted">DEVICE LOG STREAM</span><h2 style="margin:2px 0 0;font-size:16px;">${esc(hostname)} (${logs.length} events)</h2></div>
-      <button class="btn btn-sm" onclick="document.getElementById('alert-drawer-backdrop').classList.remove('open')">Close</button>
+      <button class="btn btn-sm" data-act="close-drawer" type="button">Close</button>
     </div>
     ${
       logs.length
@@ -1054,7 +1106,7 @@ document.getElementById("btn-int-save-splunk").addEventListener("click", async (
       base_url: document.getElementById("int-sp-url").value,
       default_index: document.getElementById("int-sp-index").value,
       spl_query: document.getElementById("int-sp-spl").value,
-      verify_ssl: false,
+      verify_ssl: true,
       api_token: document.getElementById("int-sp-token").value || null,
     }),
   });
@@ -1096,7 +1148,6 @@ document.getElementById("btn-int-pull-sentinel").addEventListener("click", async
 async function loadReportsPage() {
   const q = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
   const r = await api(`/api/reports${q}`);
-  document.getElementById("btn-export-csv").href = `/api/reports/export${q}`;
   document.getElementById("reports-body").innerHTML = `
     <div class="grid-3">
       <div class="card"><div class="kpi-head">Mean Time to Detect (MTTD)</div><div class="kpi-val" style="color:var(--accent);">${r.metrics.mttd_minutes}m</div></div>
@@ -1109,17 +1160,32 @@ async function loadReportsPage() {
         ${r.report_catalog.map((c) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;"><div><strong>${esc(c.title)}</strong><div class="muted">${esc(c.scope)}</div></div><span class="mono">${c.records} records</span></div>`).join("")}
       </div>
       <div class="card">
-        <div class="card-head"><h2 class="card-title">Analyst Performance Metrics</h2></div>
-        ${r.analyst_performance.map((a) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;"><div><strong>${esc(a.analyst)}</strong><div class="muted">Avg MTTR: ${a.avg_mttr_min}m</div></div><span class="mono">${a.incidents_handled} handled (${a.accuracy_pct}%)</span></div>`).join("")}
+        <div class="card-head"><h2 class="card-title">Operations &amp; Triage Activity</h2></div>
+        ${r.analyst_performance.map((a) => `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;"><div><strong>${esc(a.analyst)}</strong><div class="muted">Role: ${esc(a.role || "analyst")} · Avg Latency: ${a.avg_mttr_min}m</div></div><span class="mono">${a.incidents_handled} records</span></div>`).join("")}
       </div>
     </div>
   `;
 }
+
+document.getElementById("btn-export-csv").addEventListener("click", async () => {
+  const q = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
+  const res = await fetch(`/api/reports/export${q}`, { credentials: "same-origin" });
+  if (!res.ok) return toast("CSV export failed or unauthorized.");
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "sentinelai-soc-report.csv";
+  a.click();
+});
 document.getElementById("btn-export-pdf").addEventListener("click", () => window.print());
 
-// --- 12. SETTINGS ---
+// --- 12. SETTINGS, COLLECTOR TOKENS, RBAC & AUDIT MONITORING ---
 async function loadSettingsPage() {
-  const cfg = await api("/api/settings/llm");
+  const [cfg, auditVerify, audits] = await Promise.all([
+    api("/api/settings/llm"),
+    api("/api/audit/verify"),
+    api("/api/audit?limit=30"),
+  ]);
   document.getElementById("set-llm-provider").value = cfg.provider;
   document.getElementById("set-llm-model").value = cfg.model;
   document.getElementById("set-llm-endpoint").value = cfg.endpoint_url || "";
@@ -1131,8 +1197,81 @@ async function loadSettingsPage() {
       2
     );
   }
+
+  const chainBadge = document.getElementById("audit-chain-status");
+  chainBadge.textContent = auditVerify.intact ? `Chain INTACT (${auditVerify.checked} entries)` : `Chain BROKEN at ${auditVerify.broken_id}`;
+  chainBadge.className = `badge ${auditVerify.intact ? "sev-low" : "sev-critical"}`;
+  document.getElementById("set-audit-body").innerHTML = audits
+    .map(
+      (a) => `<tr>
+        <td class="mono muted">${fmtTime(a.timestamp)}</td>
+        <td>${esc(a.actor)}</td>
+        <td class="mono">${esc(a.action)}</td>
+        <td class="mono">${esc(a.target)}</td>
+        <td>${stPill(a.result || "success")}</td>
+        <td class="mono muted">${esc(a.request_id || "-")}</td>
+      </tr>`
+    )
+    .join("");
+
+  if (["admin", "security_engineer"].includes(appState.user?.role)) {
+    const toks = await api("/api/admin/collector-tokens").catch(() => []);
+    document.getElementById("set-ctok-body").innerHTML = toks.length
+      ? toks
+          .map(
+            (t) => `<tr>
+              <td class="mono">${esc(t.token_prefix)}...</td>
+              <td>${esc(t.name)}</td>
+              <td class="mono">${esc(t.scope)}</td>
+              <td class="mono">${esc(t.tenant_id)}</td>
+              <td>${stPill(t.is_active ? "online" : "locked")}</td>
+              <td>${t.is_active ? `<button class="btn btn-danger btn-sm role-engineer" data-act="revoke-ctok" data-id="${esc(t.id)}" type="button">Revoke</button>` : "-"}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted">No collector tokens.</td></tr>`;
+  } else {
+    document.getElementById("set-ctok-body").innerHTML = `<tr><td colspan="6" class="muted">Admin or Security Engineer role required.</td></tr>`;
+  }
+
+  if (appState.user?.role === "admin") {
+    const users = await api("/api/admin/users").catch(() => []);
+    document.getElementById("admin-users-body").innerHTML = users
+      .map(
+        (u) => `<tr>
+          <td class="mono">${esc(u.email)}</td>
+          <td>
+            <select class="ctl-select" data-act="user-role" data-id="${esc(u.id)}">
+              ${["admin", "security_engineer", "soc_analyst", "viewer"].map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}
+            </select>
+          </td>
+          <td class="mono">${esc(u.tenant_id)}</td>
+          <td>${u.mfa_enabled ? "ON" : "OFF"}</td>
+          <td>${u.locked_until ? `<button class="btn btn-sm" data-act="user-unlock" data-id="${esc(u.id)}" type="button">Unlock</button>` : (u.is_active ? "Active" : "Disabled")}</td>
+        </tr>`
+      )
+      .join("");
+  } else {
+    document.getElementById("admin-users-body").innerHTML = `<tr><td colspan="5" class="muted">Admin role required.</td></tr>`;
+  }
+
   applyRolePermissions();
 }
+
+document.getElementById("btn-create-ctoken").addEventListener("click", async () => {
+  const name = document.getElementById("set-ctok-name").value.trim() || "Collector-Agent";
+  const scope = document.getElementById("set-ctok-scope").value;
+  const r = await api("/api/admin/collector-tokens", {
+    method: "POST",
+    body: JSON.stringify({ name, tenant_id: appState.tenant || "acme-corp", scope }),
+  });
+  const box = document.getElementById("set-ctok-created");
+  box.style.display = "block";
+  box.textContent = `Copy token now (shown once): ${r.token}`;
+  document.getElementById("set-ctok-name").value = "";
+  toast("Scoped collector token issued.");
+  loadSettingsPage();
+});
 
 document.getElementById("btn-save-llm").addEventListener("click", async () => {
   const r = await api("/api/settings/llm", {
@@ -1207,5 +1346,174 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { searchBackdrop.classList.remove("open"); document.getElementById("alert-drawer-backdrop").classList.remove("open"); document.getElementById("notif-popover").classList.remove("open"); }
 });
 
-// Boot
-loadOverview().catch((e) => toast(`Init error: ${e.message}`));
+// --- DELEGATED CSP-SAFE EVENT HANDLERS (ZERO INLINE JS) ---
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const act = el.dataset.act;
+  if (act === "open-alert") openAlertDrawer(el.dataset.id);
+  else if (act === "close-drawer") document.getElementById("alert-drawer-backdrop").classList.remove("open");
+  else if (act === "upd-alert") updateAlert(el.dataset.id, el.dataset.status, el.dataset.analyst ? appState.user?.email || "SOC Analyst" : null);
+  else if (act === "sel-inc") selectIncidentDetail(el.dataset.id);
+  else if (act === "open-ai") { appState.selectedIncidentId = el.dataset.id; navigateTo("investigation"); }
+  else if (act === "add-note") addIncidentNote(el.dataset.id);
+  else if (act === "approve-pb") {
+    const incId = el.dataset.incid || document.getElementById("pb-target-inc")?.value || "";
+    requestPlaybookApproval(el.dataset.pbid, incId, el.dataset.pbname);
+  }
+  else if (act === "dry-pb") dryRunPlaybook(el.dataset.id);
+  else if (act === "toggle-rule") toggleRule(el.dataset.id, el.dataset.enabled === "true");
+  else if (act === "view-dev") viewDeviceLogs(el.dataset.host);
+  else if (act === "dev-act") deviceAction(el.dataset.id, el.dataset.op, el.dataset.host);
+  else if (act === "dev-rm") deviceRemove(el.dataset.id, el.dataset.host);
+  else if (act === "revoke-ctok") {
+    await api(`/api/admin/collector-tokens/${el.dataset.id}`, { method: "DELETE" });
+    toast("Collector token revoked.");
+    loadSettingsPage();
+  }
+  else if (act === "user-unlock") {
+    await api(`/api/admin/users/${el.dataset.id}`, { method: "PATCH", body: JSON.stringify({ unlock: true }) });
+    toast("Account unlocked.");
+    loadSettingsPage();
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  if (el.dataset.act === "inc-status") changeIncidentStatus(el.dataset.id, el.value);
+  else if (el.dataset.act === "user-role") {
+    await api(`/api/admin/users/${el.dataset.id}`, { method: "PATCH", body: JSON.stringify({ role: el.value }) });
+    toast(`Updated user role -> ${el.value}`);
+    loadSettingsPage();
+  }
+});
+
+// --- AUTHENTICATION GATE, MFA & BOOT ---
+function setAuthenticatedUser(data) {
+  appState.user = data.user;
+  appState.csrfToken = data.csrf_token || "";
+  appState.role = data.user.role;
+  document.getElementById("auth-user-label").textContent = data.user.email;
+  document.getElementById("auth-role-badge").textContent = data.user.role.toUpperCase();
+  document.getElementById("auth-error").textContent = "";
+  document.getElementById("auth-gate").classList.remove("open");
+  applyRolePermissions();
+}
+
+function switchAuthTab(tab) {
+  document.getElementById("auth-login-form").style.display = tab === "login" ? "block" : "none";
+  document.getElementById("auth-register-form").style.display = tab === "register" ? "block" : "none";
+  document.getElementById("auth-reset-form").style.display = tab === "reset" ? "block" : "none";
+  document.getElementById("auth-tab-login").className = `btn btn-sm ${tab === "login" ? "btn-primary" : ""}`;
+  document.getElementById("auth-tab-register").className = `btn btn-sm ${tab === "register" ? "btn-primary" : ""}`;
+  document.getElementById("auth-tab-reset").className = `btn btn-sm ${tab === "reset" ? "btn-primary" : ""}`;
+  document.getElementById("auth-error").textContent = "";
+}
+document.getElementById("auth-tab-login").addEventListener("click", () => switchAuthTab("login"));
+document.getElementById("auth-tab-register").addEventListener("click", () => switchAuthTab("register"));
+document.getElementById("auth-tab-reset").addEventListener("click", () => switchAuthTab("reset"));
+
+document.getElementById("auth-login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        email: document.getElementById("login-email").value.trim(),
+        password: document.getElementById("login-password").value,
+        totp_code: document.getElementById("login-totp").value.trim(),
+      }),
+    });
+    document.getElementById("login-password").value = "";
+    setAuthenticatedUser(res);
+    toast(`Signed in as ${res.user.email} (${res.user.role})`);
+    await loadOverview();
+  } catch (err) {
+    document.getElementById("auth-error").textContent = err.message;
+  }
+});
+
+document.getElementById("auth-register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        display_name: document.getElementById("reg-name").value.trim(),
+        email: document.getElementById("reg-email").value.trim(),
+        tenant_id: document.getElementById("reg-tenant").value.trim(),
+        password: document.getElementById("reg-password").value,
+      }),
+    });
+    document.getElementById("reg-password").value = "";
+    toast("Account created with Viewer role. Sign in now.");
+    switchAuthTab("login");
+  } catch (err) {
+    document.getElementById("auth-error").textContent = err.message;
+  }
+});
+
+document.getElementById("btn-req-reset").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email: document.getElementById("rst-email").value.trim() }),
+    });
+    if (res.dev_reset_token) document.getElementById("rst-token").value = res.dev_reset_token;
+    toast("If account exists, password reset token issued.");
+  } catch (err) {
+    document.getElementById("auth-error").textContent = err.message;
+  }
+});
+
+document.getElementById("auth-reset-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({
+        reset_token: document.getElementById("rst-token").value.trim(),
+        new_password: document.getElementById("rst-newpw").value,
+      }),
+    });
+    toast("Password reset complete. Sign in with new password.");
+    switchAuthTab("login");
+  } catch (err) {
+    document.getElementById("auth-error").textContent = err.message;
+  }
+});
+
+document.getElementById("btn-logout").addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+  showAuthGate("Signed out cleanly.");
+});
+
+document.getElementById("btn-open-mfa").addEventListener("click", async () => {
+  document.getElementById("mfa-modal-backdrop").classList.add("open");
+  const res = await api("/api/auth/mfa/setup", { method: "POST" });
+  document.getElementById("mfa-secret-box").textContent = `Secret: ${res.secret}\nURI: ${res.otpauth_uri}`;
+});
+document.getElementById("btn-mfa-close").addEventListener("click", () => {
+  document.getElementById("mfa-modal-backdrop").classList.remove("open");
+});
+document.getElementById("btn-mfa-activate").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/mfa/enable", {
+      method: "POST",
+      body: JSON.stringify({ code: document.getElementById("mfa-verify-code").value.trim() }),
+    });
+    document.getElementById("mfa-modal-backdrop").classList.remove("open");
+    toast("TOTP MFA enabled on your account.");
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+// Boot: verify authenticated session before loading SOC workspace
+api("/api/auth/me")
+  .then((me) => {
+    setAuthenticatedUser(me);
+    return loadOverview();
+  })
+  .catch(() => showAuthGate(""));

@@ -8,6 +8,7 @@ import httpx
 
 from app.db import record_audit, utc_now
 from app.engine.detector import analyze_and_ingest
+from app.security import decrypt_secret, encrypt_secret, mask_secret, safe_error_message, validate_outbound_url, validate_spl_query
 
 SAMPLE_SPLUNK_EVENTS: list[dict[str, Any]] = [
     {
@@ -154,8 +155,8 @@ def get_splunk_config(conn: sqlite3.Connection, include_secret: bool = False) ->
             "has_token": False,
             "token_preview": "",
         }
-    tok = row["api_token"] or ""
-    preview = f"{tok[:4]}...{tok[-3:]}" if len(tok) > 8 else ("***" if tok else "")
+    tok = decrypt_secret(row["api_token"] or "")
+    preview = mask_secret(tok)
     out: dict[str, Any] = {
         "mode": row["mode"],
         "base_url": row["base_url"],
@@ -181,7 +182,10 @@ def update_splunk_config(
     api_token: str | None = None,
 ) -> dict[str, Any]:
     cur = get_splunk_config(conn, include_secret=True)
-    new_token = api_token.strip() if (api_token is not None and api_token.strip() != "") else cur.get("api_token", "")
+    validated_url = validate_outbound_url(base_url, require_https_in_prod=False)
+    validated_spl = validate_spl_query(spl_query)
+    raw_token = api_token.strip() if (api_token is not None and api_token.strip() != "") else cur.get("api_token", "")
+    enc_token = encrypt_secret(raw_token)
     now = utc_now()
     conn.execute(
         """
@@ -189,24 +193,24 @@ def update_splunk_config(
         SET mode = ?, base_url = ?, default_index = ?, spl_query = ?, verify_ssl = ?, api_token = ?, updated_at = ?
         WHERE id = 1
         """,
-        (mode, base_url.strip(), default_index.strip(), spl_query.strip(), int(verify_ssl), new_token, now),
+        (mode, validated_url, default_index.strip(), validated_spl, int(verify_ssl), enc_token, now),
     )
     record_audit(conn, "SOC Admin", "SPLUNK_CONFIG_UPDATED", base_url, f"mode={mode}, index={default_index}")
     return get_splunk_config(conn, include_secret=False)
 
 
 def _fetch_live_splunk_events(cfg: dict[str, Any], spl_query: str, limit: int) -> list[dict[str, Any]]:
-    base = cfg["base_url"].rstrip("/")
+    base = validate_outbound_url(cfg["base_url"], require_https_in_prod=False).rstrip("/")
     token = cfg.get("api_token", "")
     if not token:
         raise RuntimeError("Splunk API Bearer token is not configured.")
-    query = spl_query.strip()
+    query = validate_spl_query(spl_query)
     if not query.lower().startswith("search ") and not query.startswith("|"):
         query = f"search {query}"
     if "| head" not in query.lower():
-        query = f"{query} | head {limit}"
+        query = f"{query} | head {min(50, limit)}"
 
-    with httpx.Client(verify=cfg.get("verify_ssl", False), timeout=20.0) as client:
+    with httpx.Client(verify=cfg.get("verify_ssl", True), timeout=15.0) as client:
         resp = client.post(
             f"{base}/services/search/jobs",
             headers={"Authorization": f"Bearer {token}"},
@@ -237,7 +241,7 @@ def pull_and_ingest_splunk(
     tenant_id: str = "acme-corp",
 ) -> dict[str, Any]:
     cfg = get_splunk_config(conn, include_secret=True)
-    effective_query = (spl_query or "").strip() or cfg["spl_query"]
+    effective_query = validate_spl_query((spl_query or "").strip() or cfg["spl_query"])
     used_mode = cfg["mode"]
     fallback_note = ""
 
@@ -247,7 +251,7 @@ def pull_and_ingest_splunk(
             events = _fetch_live_splunk_events(cfg, effective_query, limit)
         except Exception as exc:
             used_mode = "simulated_fallback"
-            fallback_note = f"Live Splunk REST call failed ({exc}); replayed Splunk Enterprise lab events instead."
+            fallback_note = f"Live Splunk REST call failed ({safe_error_message(exc)}); replayed Splunk Enterprise lab events instead."
             events = SAMPLE_SPLUNK_EVENTS[:limit]
     else:
         events = SAMPLE_SPLUNK_EVENTS[:limit]
@@ -298,9 +302,10 @@ def test_splunk_connection(conn: sqlite3.Connection) -> dict[str, Any]:
             "hint": "Paste your Splunk REST API token and click Save Splunk Config (or use the Webhook/HEC URL for push events).",
         }
     try:
-        with httpx.Client(verify=cfg.get("verify_ssl", False), timeout=12.0) as client:
+        with httpx.Client(verify=cfg.get("verify_ssl", True), timeout=12.0) as client:
+            target = validate_outbound_url(f"{base}/services/server/info", require_https_in_prod=False)
             resp = client.get(
-                f"{base}/services/server/info",
+                target,
                 headers={"Authorization": f"Bearer {token}"},
                 params={"output_mode": "json"},
             )
@@ -319,6 +324,6 @@ def test_splunk_connection(conn: sqlite3.Connection) -> dict[str, Any]:
         hint = (
             "Local Splunk URLs (.local / localhost) cannot be reached from Railway Cloud directly; expose port 8089 via Cloudflare Tunnel/ngrok or use Splunk Alert Webhooks."
             if is_local
-            else "Verify the Splunk management port (:8089), firewall allowlist, and Bearer token."
+            else "Verify the Splunk management port (:8089), TLS settings, firewall allowlist, and Bearer token."
         )
-        return {"ok": False, "mode": cfg["mode"], "error": str(exc), "hint": hint}
+        return {"ok": False, "mode": cfg["mode"], "error": safe_error_message(exc), "hint": hint}

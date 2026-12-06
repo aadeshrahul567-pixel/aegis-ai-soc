@@ -4,9 +4,26 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+from app.security import redact_secrets_and_pii, sha256_hex
+
+_REQUEST_ID_CTX: ContextVar[str] = ContextVar("sentinel_request_id", default="")
+
+
+def set_request_id(req_id: str) -> Any:
+    return _REQUEST_ID_CTX.set(req_id)
+
+
+def reset_request_id(token: Any) -> None:
+    _REQUEST_ID_CTX.reset(token)
+
+
+def get_request_id() -> str:
+    return _REQUEST_ID_CTX.get()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "aegis_soc.db"
@@ -214,6 +231,61 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'online',
                 last_seen TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'viewer',
+                tenant_id TEXT NOT NULL DEFAULT 'acme-corp',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                mfa_enabled INTEGER NOT NULL DEFAULT 0,
+                mfa_secret_enc TEXT NOT NULL DEFAULT '',
+                failed_attempts INTEGER NOT NULL DEFAULT 0,
+                locked_until TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                csrf_token TEXT NOT NULL,
+                ip_address TEXT NOT NULL DEFAULT '',
+                user_agent TEXT NOT NULL DEFAULT '',
+                expires_at TEXT NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS password_resets (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS collector_tokens (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                tenant_id TEXT NOT NULL DEFAULT 'acme-corp',
+                token_hash TEXT UNIQUE NOT NULL,
+                token_prefix TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'all',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_by TEXT NOT NULL DEFAULT 'system',
+                last_used_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alerts_tenant_created ON alerts(tenant_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_incidents_tenant_risk ON incidents(tenant_id, risk_score DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked);
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);
             """
         )
 
@@ -233,6 +305,11 @@ def init_db() -> None:
         _ensure_column(conn, "incidents", "analyst_notes_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "playbook_runs", "approval_status", "TEXT NOT NULL DEFAULT 'approved'")
         _ensure_column(conn, "playbook_runs", "approved_by", "TEXT NOT NULL DEFAULT 'SOC Analyst'")
+        _ensure_column(conn, "audit_logs", "result", "TEXT NOT NULL DEFAULT 'success'")
+        _ensure_column(conn, "audit_logs", "request_id", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "audit_logs", "tenant_id", "TEXT NOT NULL DEFAULT 'all'")
+        _ensure_column(conn, "audit_logs", "prev_hash", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "audit_logs", "entry_hash", "TEXT NOT NULL DEFAULT ''")
 
         row = conn.execute("SELECT id FROM llm_config WHERE id = 1").fetchone()
         if not row:
@@ -255,7 +332,7 @@ def init_db() -> None:
                     'https://splunk.corp.local:8089',
                     'security',
                     'search index=security OR index=endpoint (EventCode=4625 OR EventCode=4624 OR EventCode=4688 OR "sudo") | head 10',
-                    0,
+                    1,
                     '',
                     ?
                 )
@@ -371,16 +448,64 @@ def record_audit(
     action: str,
     target: str,
     details: str,
+    result: str = "success",
+    request_id: str = "",
+    tenant_id: str = "all",
 ) -> None:
     import uuid
 
+    ts = utc_now()
+    rid = request_id or get_request_id() or f"req-{uuid.uuid4().hex[:8]}"
+    safe_details, _ = redact_secrets_and_pii(details)
+    safe_target, _ = redact_secrets_and_pii(target)
+    prev_row = conn.execute("SELECT entry_hash FROM audit_logs ORDER BY rowid DESC LIMIT 1").fetchone()
+    prev_hash = prev_row["entry_hash"] if prev_row else "GENESIS"
+    payload = f"{prev_hash}|{ts}|{actor}|{action}|{safe_target}|{result}|{rid}|{tenant_id}|{safe_details}"
+    entry_hash = sha256_hex(payload)
     conn.execute(
         """
-        INSERT INTO audit_logs (id, actor, action, target, details, timestamp)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO audit_logs (id, actor, action, target, details, result, request_id, tenant_id, prev_hash, entry_hash, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (f"AUD-{uuid.uuid4().hex[:8].upper()}", actor, action, target, details, utc_now()),
+        (f"AUD-{uuid.uuid4().hex[:8].upper()}", actor, action, safe_target, safe_details, result, rid, tenant_id, prev_hash, entry_hash, ts),
     )
+
+
+def verify_audit_chain(conn: sqlite3.Connection) -> dict[str, Any]:
+    rows = conn.execute("SELECT * FROM audit_logs ORDER BY rowid ASC").fetchall()
+    prev_hash = "GENESIS"
+    verified = 0
+    for r in rows:
+        expected = sha256_hex(
+            f"{prev_hash}|{r['timestamp']}|{r['actor']}|{r['action']}|{r['target']}|{r['result']}|{r['request_id']}|{r['tenant_id']}|{r['details']}"
+        )
+        if r["entry_hash"] and r["entry_hash"] != expected:
+            return {"intact": False, "checked": verified, "broken_id": r["id"]}
+        prev_hash = r["entry_hash"] or expected
+        verified += 1
+    return {"intact": True, "checked": verified, "head_hash": prev_hash}
+
+
+def generate_postgres_rls_ddl() -> str:
+    """Return PostgreSQL DDL with Row-Level Security (RLS) policies for multi-tenant SaaS deployment."""
+    return """
+-- Restricted database application role (least privilege)
+CREATE ROLE sentinel_app WITH LOGIN PASSWORD 'CHANGE_ME_STRONG_SECRET';
+ALTER TABLE alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE incidents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entity_states ENABLE ROW LEVEL SECURITY;
+ALTER TABLE endpoint_agents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collector_tokens ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY tenant_isolation_alerts ON alerts
+  USING (current_setting('app.current_tenant', true) = 'all' OR tenant_id = current_setting('app.current_tenant', true));
+CREATE POLICY tenant_isolation_incidents ON incidents
+  USING (current_setting('app.current_tenant', true) = 'all' OR tenant_id = current_setting('app.current_tenant', true));
+CREATE POLICY tenant_isolation_agents ON endpoint_agents
+  USING (current_setting('app.current_tenant', true) = 'all' OR tenant_id = current_setting('app.current_tenant', true));
+CREATE POLICY tenant_isolation_tokens ON collector_tokens
+  USING (current_setting('app.current_tenant', true) = 'all' OR tenant_id = current_setting('app.current_tenant', true));
+""".strip()
 
 
 def json_loads(val: str | None, default: Any) -> Any:

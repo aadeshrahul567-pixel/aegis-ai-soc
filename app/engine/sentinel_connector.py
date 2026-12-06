@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -8,6 +9,18 @@ import httpx
 
 from app.db import record_audit, utc_now
 from app.engine.detector import analyze_and_ingest
+from app.security import decrypt_secret, encrypt_secret, mask_secret, safe_error_message
+
+_KQL_FORBIDDEN = re.compile(r"^\s*\.(drop|delete|alter|ingest|set|create|append|clear)\b", re.IGNORECASE)
+
+
+def _validate_kql(kql: str) -> str:
+    cleaned = (kql or "").strip()
+    if not cleaned:
+        raise ValueError("KQL query cannot be empty.")
+    if len(cleaned) > 1200 or _KQL_FORBIDDEN.search(cleaned):
+        raise ValueError("Invalid or mutating KQL management command rejected.")
+    return cleaned
 
 SAMPLE_SENTINEL_EVENTS: list[dict[str, Any]] = [
     {
@@ -99,8 +112,8 @@ def get_sentinel_config(conn: sqlite3.Connection, include_secret: bool = False) 
             "has_secret": False,
             "secret_preview": "",
         }
-    sec = row["client_secret"] or ""
-    preview = f"{sec[:3]}...{sec[-3:]}" if len(sec) > 6 else ("***" if sec else "")
+    sec = decrypt_secret(row["client_secret"] or "")
+    preview = mask_secret(sec)
     out: dict[str, Any] = {
         "mode": row["mode"],
         "azure_tenant_id": row["azure_tenant_id"],
@@ -126,7 +139,9 @@ def update_sentinel_config(
     client_secret: str | None = None,
 ) -> dict[str, Any]:
     cur = get_sentinel_config(conn, include_secret=True)
-    new_sec = client_secret.strip() if (client_secret is not None and client_secret.strip() != "") else cur.get("client_secret", "")
+    safe_kql = _validate_kql(kql_query)
+    raw_sec = client_secret.strip() if (client_secret is not None and client_secret.strip() != "") else cur.get("client_secret", "")
+    enc_sec = encrypt_secret(raw_sec)
     now = utc_now()
     conn.execute(
         """
@@ -134,7 +149,7 @@ def update_sentinel_config(
         SET mode = ?, azure_tenant_id = ?, client_id = ?, workspace_id = ?, kql_query = ?, client_secret = ?, updated_at = ?
         WHERE id = 1
         """,
-        (mode, azure_tenant_id.strip(), client_id.strip(), workspace_id.strip(), kql_query.strip(), new_sec, now),
+        (mode, azure_tenant_id.strip(), client_id.strip(), workspace_id.strip(), safe_kql, enc_sec, now),
     )
     record_audit(conn, "SOC Admin", "SENTINEL_CONFIG_UPDATED", workspace_id or "sentinel", f"mode={mode}")
     return get_sentinel_config(conn, include_secret=False)
@@ -189,7 +204,7 @@ def pull_and_ingest_sentinel(
     tenant_id: str = "acme-corp",
 ) -> dict[str, Any]:
     cfg = get_sentinel_config(conn, include_secret=True)
-    effective_kql = (kql_query or "").strip() or cfg["kql_query"]
+    effective_kql = _validate_kql((kql_query or "").strip() or cfg["kql_query"])
     used_mode = cfg["mode"]
     fallback_note = ""
 
@@ -198,7 +213,7 @@ def pull_and_ingest_sentinel(
             events = _fetch_live_sentinel_events(cfg, effective_kql, limit)
         except Exception as exc:
             used_mode = "simulated_fallback"
-            fallback_note = f"Live Microsoft Sentinel Log Analytics query failed ({exc}); replayed Sentinel lab events instead."
+            fallback_note = f"Live Microsoft Sentinel Log Analytics query failed ({safe_error_message(exc)}); replayed Sentinel lab events instead."
             events = SAMPLE_SENTINEL_EVENTS[:limit]
     else:
         events = SAMPLE_SENTINEL_EVENTS[:limit]
@@ -281,6 +296,6 @@ def test_sentinel_connection(conn: sqlite3.Connection) -> dict[str, Any]:
         return {
             "ok": False,
             "mode": cfg["mode"],
-            "error": str(exc),
+            "error": safe_error_message(exc),
             "hint": "Ensure the Entra App has Log Analytics Reader RBAC on the workspace and the client secret is valid.",
         }

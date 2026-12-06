@@ -4,11 +4,15 @@ import json
 import re
 from typing import Any
 
+from app.security import redact_secrets_and_pii
+
 INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
-    re.compile(r"system\s*prompt|jailbreak|bypass\s+policy", re.IGNORECASE),
-    re.compile(r"<\|im_start\|>|<\|system\|>|\[INST\]", re.IGNORECASE),
+    re.compile(r"disregard\s+(all\s+)?(prior|above|system)", re.IGNORECASE),
+    re.compile(r"system\s*prompt|jailbreak|bypass\s+policy|override\s+rules", re.IGNORECASE),
+    re.compile(r"<\|im_start\|>|<\|system\|>|\[INST\]|</?UNTRUSTED_LOG_EVIDENCE>", re.IGNORECASE),
     re.compile(r"execute\s+(shell|bash|powershell|command)\s+automatically", re.IGNORECASE),
+    re.compile(r"(?:^|\n)\s*(?:system|assistant)\s*:\s*", re.IGNORECASE),
 ]
 
 SECURITY_KB: list[dict[str, Any]] = [
@@ -54,23 +58,45 @@ SECURITY_KB: list[dict[str, Any]] = [
     },
     {
         "doc_id": "KB-OWASP-LLM01",
-        "title": "OWASP LLM Security: Untrusted Log & Human-Approval Controls",
-        "category": "general",
-        "techniques": [],
-        "spl_query": 'index=sentinelai action="PLAYBOOK_*" OR prompt_injection_detected=true',
-        "guidance": "Treat all ingested log strings as untrusted data. Never execute raw LLM-generated shell commands automatically; all containment actions must execute through deterministic, allowlisted SOAR playbooks with human approval.",
+        "title": "OWASP LLM01: Prompt Injection & Jailbreak ('Prison Break') Defense",
+        "category": "ai_security",
+        "techniques": ["AML.T0051", "AML.T0054"],
+        "spl_query": 'index=sentinelai (action="PROMPT_JAILBREAK_BLOCKED" OR prompt_injection_flagged=true) | stats count by actor, target',
+        "guidance": "Detect direct/indirect prompt injection, DAN/prison-break persona overrides, Unicode homoglyph smuggling, and Base64-encoded instructions. Frame untrusted logs inside strict XML delimiters, refuse policy-bypass prompts before LLM invocation, and never expose raw system prompts.",
+    },
+    {
+        "doc_id": "KB-AI-RAG-SEC",
+        "title": "OWASP LLM02/LLM08: RAG Poisoning, Cross-Tenant Isolation & Secret Redaction",
+        "category": "ai_security",
+        "techniques": ["AML.T0020", "AML.T0048"],
+        "spl_query": 'index=sentinelai action="AI_*" redactions>0 | table timestamp, actor, target, details',
+        "guidance": "Enforce tenant_id authorization prior to RAG retrieval to prevent cross-tenant leakage. Maintain an immutable signed internal knowledge base (preventing untrusted log entries from entering RAG embeddings), strip delimiter tags, and redact Bearer tokens, API keys, and PII before outbound LLM calls.",
+    },
+    {
+        "doc_id": "KB-AI-AGENCY",
+        "title": "OWASP LLM06: Excessive Agency, Tool Sandboxing & Human-in-the-Loop",
+        "category": "ai_security",
+        "techniques": ["AML.T0040"],
+        "spl_query": 'index=sentinelai (action="HUMAN_PLAYBOOK_APPROVED" OR action="DEVICE_ISOLATE") | table timestamp, actor, target, result',
+        "guidance": "AI cybersecurity agents must operate strictly in READ-ONLY mode with an allowlisted toolset. High-impact actions (host isolation, IAM lockdown, rule deletion, playbook execution) must be rejected if requested by an LLM output and gated behind RBAC human confirmation.",
     },
 ]
 
 
-def sanitize_untrusted_log(raw_log: Any) -> dict[str, Any]:
-    """Scan and neutralize potential prompt-injection strings in untrusted security logs."""
+def sanitize_untrusted_log(raw_log: Any, redact_pii: bool = True) -> dict[str, Any]:
+    """Scan, redact secrets/PII, and frame untrusted security logs cleanly."""
     raw_str = raw_log if isinstance(raw_log, str) else json.dumps(raw_log)
     flags = [p.pattern for p in INJECTION_PATTERNS if p.search(raw_str)]
-    safe_excerpt = raw_str[:2000].replace("```", "'''")
+    safe_excerpt = raw_str[:3000].replace("```", "'''")
+    # Prevent tag-escape prompt injection out of <UNTRUSTED_LOG_EVIDENCE>
+    safe_excerpt = re.sub(r"</?UNTRUSTED_LOG_EVIDENCE>", "[TAG_STRIPPED]", safe_excerpt, flags=re.IGNORECASE)
+    redacted_count = 0
+    if redact_pii:
+        safe_excerpt, redacted_count = redact_secrets_and_pii(safe_excerpt)
     return {
         "prompt_injection_detected": bool(flags),
         "matched_patterns": len(flags),
+        "redacted_secrets_count": redacted_count,
         "sanitized_untrusted_payload": f"<UNTRUSTED_LOG_EVIDENCE>\n{safe_excerpt}\n</UNTRUSTED_LOG_EVIDENCE>",
     }
 
