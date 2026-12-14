@@ -74,10 +74,10 @@ class AnomalyDetector:
         normal_rows: list[list[float]] = [
             [
                 float(py_rng.randint(0, 2)),
-                py_rng.uniform(0.0, 120.0),
+                py_rng.uniform(0.0, 150.0),
                 0.0,
                 0.0,
-                py_rng.uniform(0.0, 2.2),
+                py_rng.uniform(0.0, 2.5),
                 0.0,
                 0.0,
             ]
@@ -87,37 +87,79 @@ class AnomalyDetector:
         self._use_sklearn = False
         self._trees: list[_PureIsolationTree] = []
         self._sample_size = 128
+        self.model_version = "v2-calibrated-iforest"
+        self.threshold = 60.0
+        self._baseline_mean: list[float] = [0.0] * 7
+        self._baseline_std: list[float] = [1.0] * 7
+        self._df_low = -0.15
+        self._df_high = 0.22
+        self._fit_rows(normal_rows, rng=py_rng)
+
+    def _fit_rows(self, normal_rows: list[list[float]], rng: random.Random | None = None) -> None:
+        py_rng = rng or random.Random(42)
+        n_rows = max(1, len(normal_rows))
+        cols = len(normal_rows[0])
+        self._baseline_mean = [sum(r[i] for r in normal_rows) / n_rows for i in range(cols)]
+        self._baseline_std = [
+            max(1e-6, math.sqrt(sum((r[i] - self._baseline_mean[i]) ** 2 for r in normal_rows) / n_rows))
+            for i in range(cols)
+        ]
 
         if _SKLEARN_AVAILABLE:
             try:
                 arr = np.array(normal_rows, dtype=float)
-                self._model = _SklearnIsolationForest(contamination=0.05, random_state=42, n_estimators=80)
+                self._model = _SklearnIsolationForest(contamination=0.02, random_state=42, n_estimators=80)
                 self._model.fit(arr)
+                dfs = sorted(float(x) for x in self._model.decision_function(arr))
+                self._df_low = dfs[0] - 0.02
+                self._df_high = dfs[min(len(dfs) - 1, int(len(dfs) * 0.95))]
                 self._use_sklearn = True
                 return
             except Exception:
                 self._use_sklearn = False
 
-        max_depth = math.ceil(math.log2(self._sample_size))
+        self._trees = []
+        max_depth = math.ceil(math.log2(min(self._sample_size, n_rows)))
         for _ in range(48):
-            sample = py_rng.sample(normal_rows, self._sample_size)
+            sample = py_rng.sample(normal_rows, min(self._sample_size, n_rows))
             tree = _PureIsolationTree(max_depth=max_depth, rng=py_rng)
             tree.fit(sample)
             self._trees.append(tree)
 
     def extract_features(self, log_obj: dict[str, Any], ioc_match_count: int = 0) -> tuple[list[float], list[str]]:
         raw_text = json.dumps(log_obj).lower()
+        ev_code = str(log_obj.get("EventID", log_obj.get("EventCode", ""))).strip()
         failed_attempts = float(min(100, int(log_obj.get("failed_attempts", 0) or 0)))
+        if failed_attempts == 0 and (ev_code == "4625" or "failed password" in raw_text or "invalid user" in raw_text):
+            failed_attempts = 12.0
+
         geo_km = float(min(15000, int(log_obj.get("geo_distance_km", 0) or 0)))
         if log_obj.get("impossible_travel") and geo_km == 0:
             geo_km = 8500.0
 
-        obf_tokens = ("-enc", "encodedcommand", "winword.exe", "vssadmin", "lsass", "procdump", "postinstall", "psexec")
+        obf_tokens = (
+            "-enc",
+            "encodedcommand",
+            "winword.exe",
+            "vssadmin",
+            "lsass",
+            "procdump",
+            "postinstall",
+            "psexec",
+            "certutil",
+            "mshta",
+            "rundll32",
+        )
         obf_hits = sum(1 for tok in obf_tokens if tok in raw_text)
+        if ev_code in ("4104", "4688") and obf_hits == 0 and any(k in raw_text for k in ("powershell", "cmd.exe", "wscript")):
+            obf_hits = 1
         obf_score = float(min(5, obf_hits))
 
-        priv_tokens = ("attachuserpolicy", "createpolicyversion", "administratoraccess", "assumerole", "sudo", "oauth", "inbox_rule")
-        priv_score = float(min(4, sum(1 for tok in priv_tokens if tok in raw_text)))
+        priv_tokens = ("attachuserpolicy", "createpolicyversion", "administratoraccess", "assumerole", "sudo", "oauth", "inbox_rule", "useradd")
+        priv_hits = sum(1 for tok in priv_tokens if tok in raw_text)
+        if ev_code in ("4672", "4697", "4698", "4720", "7045"):
+            priv_hits += 1
+        priv_score = float(min(4, priv_hits))
 
         objs = float(log_obj.get("objects_downloaded", 0) or 0)
         bytes_out = float(log_obj.get("bytes_out", 0) or 0)
@@ -144,32 +186,90 @@ class AnomalyDetector:
             factors.append(f"{ioc_match_count} Threat Intel IOC match(es)")
         return features, factors
 
+    def _calibrate_sklearn_score(self, raw_df: float) -> int:
+        # _df_high = 95th percentile (deep inlier), _df_low = 2nd percentile (normal edge)
+        span = max(0.05, self._df_high - self._df_low)
+        if raw_df >= self._df_low:
+            # Map normal baseline distribution cleanly onto [8, 46] (below anomaly threshold 60)
+            inlier_pos = min(1.0, max(0.0, (self._df_high - raw_df) / span))
+            scaled = 8.0 + inlier_pos * 38.0
+        else:
+            # True IsolationForest outliers beyond normal edge scale into [58, 99]
+            excess = (self._df_low - raw_df) / span
+            scaled = 58.0 + min(41.0, excess * 55.0)
+        return int(round(max(4.0, min(99.0, scaled))))
+
     def score(self, log_obj: dict[str, Any], ioc_match_count: int = 0) -> dict[str, Any]:
         features, factors = self.extract_features(log_obj, ioc_match_count=ioc_match_count)
+        z_drift = round(max(abs(f - m) / s for f, m, s in zip(features, self._baseline_mean, self._baseline_std)), 2)
 
         if self._use_sklearn:
             arr = np.array([features], dtype=float)
-            pred = int(self._model.predict(arr)[0])
             raw_df = float(self._model.decision_function(arr)[0])
-            anomaly_score = int(round(max(4, min(99, (0.22 - raw_df) * 190.0))))
-            is_anom = pred == -1 or anomaly_score >= 60
-            model_name = "scikit-learn IsolationForest (v1)"
+            anomaly_score = self._calibrate_sklearn_score(raw_df)
+            model_name = f"scikit-learn IsolationForest ({self.model_version})"
         else:
             avg_path = sum(t.path_length(features) for t in self._trees) / max(1, len(self._trees))
             c_n = _c_factor(self._sample_size)
             raw_s = math.pow(2.0, -avg_path / c_n) if c_n > 0 else 0.5
             anomaly_score = int(round(max(4, min(99, (raw_s - 0.35) * 190.0))))
-            is_anom = raw_s >= 0.60 or anomaly_score >= 60
-            model_name = "IsolationForest (Pure-Python Runtime)"
+            model_name = f"IsolationForest Pure-Python ({self.model_version})"
 
-        if factors and anomaly_score < 55:
-            anomaly_score = min(98, anomaly_score + 20 * len(factors))
+        if factors:
+            obf_bonus = int(features[2] * 7.0)
+            factor_floor = min(98, 60 + 14 * len(factors) + obf_bonus)
+            anomaly_score = max(anomaly_score, factor_floor)
 
+        is_anom = anomaly_score >= self.threshold or bool(factors)
         return {
             "ml_model": model_name,
+            "model_version": self.model_version,
             "ml_anomaly_score": anomaly_score,
-            "is_anomalous": is_anom or bool(factors),
+            "is_anomalous": is_anom,
+            "feature_drift_z": z_drift,
             "ml_factors": factors or ["Within baseline telemetry distribution"],
+        }
+
+    def retrain_from_feedback(self, conn: Any) -> dict[str, Any]:
+        """Incorporate analyst-confirmed benign/false-positive telemetry back into baseline."""
+        py_rng = random.Random(42)
+        rows = [
+            [
+                float(py_rng.randint(0, 2)),
+                float(py_rng.choice([0, 0, 0, 25, 120])),
+                0.0,
+                0.0,
+                round(math.log1p(py_rng.uniform(1.0, 8.0)), 3),
+                0.0,
+                0.0,
+            ]
+            for _ in range(260)
+        ]
+        fp_rows = conn.execute(
+            "SELECT raw_log_json FROM alerts WHERE status = 'false_positive' ORDER BY updated_at DESC LIMIT 200"
+        ).fetchall()
+        added_fp = 0
+        for r in fp_rows:
+            try:
+                log_obj = json.loads(r["raw_log_json"])
+                if isinstance(log_obj, dict):
+                    feats, _ = self.extract_features(log_obj, ioc_match_count=0)
+                    rows.append(feats)
+                    added_fp += 1
+            except Exception:
+                continue
+
+        if added_fp >= 5:
+            self.threshold = min(75.0, 60.0 + min(10.0, added_fp * 0.5))
+        else:
+            self.threshold = 60.0
+        self.model_version = f"v2-feedback-{len(rows)}"
+        self._fit_rows(rows, rng=py_rng)
+        return {
+            "model_version": self.model_version,
+            "baseline_samples": len(rows),
+            "false_positive_feedback_samples": added_fp,
+            "calibrated_threshold": self.threshold,
         }
 
 

@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir --upgrade pip setuptools \
 
 COPY --chown=sentinel:sentinel app ./app
 COPY --chown=sentinel:sentinel collectors ./collectors
+COPY --chown=sentinel:sentinel ml ./ml
 RUN mkdir -p /app/data && chown -R sentinel:sentinel /app/data && chmod 700 /app/data
 
 USER sentinel

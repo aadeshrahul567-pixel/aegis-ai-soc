@@ -23,7 +23,7 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Static Security Analysis (Bandit)
-        run: bandit -r app collectors -ll -ii
+        run: bandit -r app collectors ml -ll -ii
 
       - name: Dependency Vulnerability Audit (pip-audit)
         run: pip-audit -r requirements.txt --strict
@@ -45,5 +45,25 @@ jobs:
           print('Secret scan passed.')
           "
 
-      - name: Run Functional & Security Test Suite
+      - name: Run Functional, HTTP E2E, Security & ML Evaluation Tests
+        env:
+          AEGIS_SKIP_DEMO_SEED: "1"
         run: pytest -v
+
+  container-scan:
+    runs-on: ubuntu-latest
+    needs: security-and-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t sentinelai-soc:${{ github.sha }} .
+
+      - name: Run Trivy container vulnerability scanner
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: sentinelai-soc:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH

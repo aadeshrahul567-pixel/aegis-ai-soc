@@ -7,8 +7,9 @@ SeverityLevel = Literal["critical", "high", "medium", "low", "info"]
 AlertStatus = Literal["open", "investigating", "contained", "resolved", "false_positive"]
 IncidentStatus = Literal["new", "open", "investigating", "containment_pending", "contained", "resolved", "closed"]
 LLMProvider = Literal["local_fallback", "gemini", "openai", "ollama"]
-PlaybookMode = Literal["dry_run", "simulate_live"]
+PlaybookMode = Literal["dry_run", "simulate_live", "live"]
 SplunkMode = Literal["simulated", "live"]
+SOARAdapterKind = Literal["slack_webhook", "edr_webhook", "iam_webhook", "generic_webhook"]
 
 
 UserRole = Literal["admin", "security_engineer", "soc_analyst", "viewer"]
@@ -183,3 +184,59 @@ class ScenarioRunRequest(BaseModel):
     )
     tenant_id: str = "acme-corp"
     auto_soar: bool = False
+
+
+class SOARIntegrationRequest(BaseModel):
+    kind: SOARAdapterKind
+    name: str = Field(..., min_length=2, max_length=80)
+    webhook_url: str = Field(..., min_length=8, max_length=500)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+    auth_token: str = Field(default="", max_length=500)
+    enabled: bool = True
+
+
+class RAGDocumentCreateRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=140)
+    category: str = Field(default="general", min_length=2, max_length=40)
+    guidance: str = Field(..., min_length=10, max_length=3000)
+    techniques: list[str] = Field(default_factory=list, max_length=12)
+    spl_query: str = Field(default="", max_length=800)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+
+
+class MLEvalRunRequest(BaseModel):
+    threshold: Optional[float] = Field(default=None, ge=10.0, le=95.0)
+    retrain_from_feedback: bool = False
+
+
+class TIProvidersConfigUpdate(BaseModel):
+    virustotal_api_key: Optional[str] = None
+    urlscan_api_key: Optional[str] = None
+    abuseipdb_api_key: Optional[str] = None
+    otx_api_key: Optional[str] = None
+
+
+class IntelInvestigateRequest(BaseModel):
+    indicator: str = Field(..., min_length=2, max_length=1500)
+    indicator_type: Literal["auto", "ip", "domain", "url", "hash", "file"] = "auto"
+    submit_active_urlscan: bool = False
+    urlscan_visibility: Literal["public", "unlisted", "private"] = "unlisted"
+    expected_sha256: str = Field(default="", max_length=128)
+    file_name: str = Field(default="", max_length=256)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+
+
+class URLScanSubmitRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=1000)
+    visibility: Literal["public", "unlisted", "private"] = "unlisted"
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)
+
+
+class FileIntegrityCheckRequest(BaseModel):
+    file_name: str = Field(..., min_length=1, max_length=256)
+    sha256: str = Field(..., min_length=32, max_length=128)
+    expected_sha256: str = Field(default="", max_length=128)
+    register_baseline: bool = False
+    signer_subject: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=500)
+    tenant_id: str = Field(default="acme-corp", min_length=2, max_length=64)

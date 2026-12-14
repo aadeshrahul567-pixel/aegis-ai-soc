@@ -2,7 +2,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/*.db
+data/*.db*
 data/*.sqlite*
+data/.master.key
 .env
 .DS_Store

@@ -6,7 +6,14 @@ document.getElementById("dev-name").value =
   savedName || (detectedOS === "iOS" ? "iPhone-Endpoint" : "Android-Phone");
 
 const urlParams = new URLSearchParams(window.location.search);
-const urlTok = urlParams.get("token") || localStorage.getItem("sentinel_collector_token") || "";
+const urlParamTok = urlParams.get("token");
+if (urlParamTok && window.history && window.history.replaceState) {
+  window.history.replaceState({}, document.title, window.location.pathname);
+}
+try {
+  localStorage.removeItem("sentinel_collector_token");
+} catch {}
+const urlTok = urlParamTok || sessionStorage.getItem("sentinel_collector_token") || "";
 document.getElementById("dev-token").value = urlTok;
 
 let timer = null;
@@ -51,7 +58,7 @@ async function shipEvents(events) {
   const osType = document.getElementById("dev-os").value;
   const tenant = document.getElementById("dev-tenant").value.trim() || "acme-corp";
   const collTok = document.getElementById("dev-token").value.trim();
-  if (collTok) localStorage.setItem("sentinel_collector_token", collTok);
+  if (collTok) sessionStorage.setItem("sentinel_collector_token", collTok);
 
   const headers = { "Content-Type": "application/json" };
   if (collTok) headers["X-Collector-Token"] = collTok;

@@ -230,9 +230,11 @@ def test_enterprise_modules_rules_assets_integrations_and_reports(soc_env):
     assert toggled["enabled"] is False
 
     integrations = soc_env.get_integrations_status(current_user=ADMIN_USER)
-    assert len(integrations) == 10
+    assert len(integrations) == 12
     assert any(i["id"] == "microsoft-sentinel" for i in integrations)
     assert any(i["id"] == "mobile-endpoints" for i in integrations)
+    assert any(i["id"] == "virustotal-v3" for i in integrations)
+    assert any(i["id"] == "urlscan-io" for i in integrations)
 
     assert isinstance(soc_env.list_assets(current_user=ADMIN_USER), list)
     assert isinstance(soc_env.list_investigations(current_user=ADMIN_USER), list)

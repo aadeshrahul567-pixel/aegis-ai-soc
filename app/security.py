@@ -44,9 +44,26 @@ def is_production_env() -> bool:
     return os.environ.get("SENTINEL_ENV", "").strip().lower() == "production"
 
 
+def validate_production_config() -> None:
+    """Fail closed at startup if critical production secrets are missing."""
+    if not is_production_env():
+        return
+    master = os.environ.get("SENTINEL_MASTER_KEY", "").strip()
+    allow_ephemeral = os.environ.get("ALLOW_EPHEMERAL_MASTER_KEY", "").strip() == "1"
+    if not master and not allow_ephemeral:
+        raise RuntimeError(
+            "SENTINEL_MASTER_KEY is required when SENTINEL_ENV=production "
+            "(or explicitly set ALLOW_EPHEMERAL_MASTER_KEY=1 only for transient smoke environments)."
+        )
+    if master and len(master) < 16:
+        raise RuntimeError("SENTINEL_MASTER_KEY must be at least 16 characters in production.")
+
+
 def _get_fernet() -> Fernet:
     raw_secret = os.environ.get("SENTINEL_MASTER_KEY", "").strip()
     if not raw_secret:
+        if is_production_env() and os.environ.get("ALLOW_EPHEMERAL_MASTER_KEY", "").strip() != "1":
+            raise RuntimeError("SENTINEL_MASTER_KEY is required in production.")
         key_file = Path(os.environ.get("AEGIS_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "aegis_soc.db"))).parent / ".master.key"
         key_file.parent.mkdir(parents=True, exist_ok=True)
         if key_file.exists():
@@ -243,26 +260,75 @@ def safe_error_message(exc: Exception) -> str:
     return msg[:240]
 
 
-class SlidingWindowRateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter."""
+def _is_trusted_proxy(peer_ip: str) -> bool:
+    if os.environ.get("TRUST_PROXY_HEADERS", "").strip() == "0":
+        return False
+    if os.environ.get("TRUST_PROXY_HEADERS", "").strip() == "1":
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(peer_ip)
+        return ip_obj.is_private or ip_obj.is_loopback
+    except ValueError:
+        return False
 
-    def __init__(self) -> None:
+
+def resolve_client_ip(client_host: str, x_forwarded_for: str = "") -> str:
+    """Resolve real client IP without blindly trusting spoofed X-Forwarded-For values."""
+    peer = (client_host or "unknown").strip()
+    if x_forwarded_for and _is_trusted_proxy(peer):
+        for raw_hop in x_forwarded_for.split(","):
+            hop = raw_hop.strip()
+            try:
+                ipaddress.ip_address(hop)
+                return hop
+            except ValueError:
+                continue
+    return peer or "unknown"
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe bounded-memory in-memory sliding-window rate limiter."""
+
+    def __init__(self, max_keys: int = 20000) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._last_seen: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._max_keys = max(64, int(max_keys))
+        self._ops = 0
+
+    def _prune_stale_locked(self, cutoff: float) -> None:
+        stale_keys = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+        for k in stale_keys:
+            self._hits.pop(k, None)
+            self._last_seen.pop(k, None)
+        while len(self._hits) >= self._max_keys and self._last_seen:
+            oldest_key = min(self._last_seen, key=lambda k: self._last_seen[k])
+            self._hits.pop(oldest_key, None)
+            self._last_seen.pop(oldest_key, None)
 
     def allow(self, key: str, limit: int, window_seconds: int = 60) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
+            self._ops += 1
+            if (self._ops & 0xFF) == 0 or (key not in self._hits and len(self._hits) >= self._max_keys):
+                self._prune_stale_locked(cutoff)
             q = self._hits[key]
             while q and q[0] <= cutoff:
                 q.popleft()
+            self._last_seen[key] = now
             if len(q) >= limit:
                 retry_after = max(1, int(window_seconds - (now - q[0])))
                 return False, retry_after
             q.append(now)
             return True, 0
 
+    def key_count(self) -> int:
+        with self._lock:
+            return len(self._hits)
+
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._last_seen.clear()
+            self._ops = 0

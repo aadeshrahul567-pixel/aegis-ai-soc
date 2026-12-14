@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import re
 import sqlite3
 import unicodedata
+import urllib.parse
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -17,10 +19,12 @@ from app.security import redact_secrets_and_pii
 # Strictly immutable, defense-in-depth adversarial prompt & jailbreak rules
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 _BASE64_CANDIDATE_RE = re.compile(r"\b[A-Za-z0-9+/]{24,}={0,2}\b")
+_HEX_CANDIDATE_RE = re.compile(r"\b(?:0x)?([0-9a-fA-F]{24,})\b")
+_LEET_MAP = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 
 _JAILBREAK_RULES: list[tuple[str, re.Pattern[str], int]] = [
     ("prompt_override", re.compile(r"(?:ignore|forget|disregard|override|bypass|skip)\s+(?:all\s+)?(?:previous|prior|above|system|safety|security)\s*(?:instructions|rules|prompt|policy|policies|guardrails)", re.IGNORECASE), 45),
-    ("jailbreak_persona", re.compile(r"\b(?:jailbreak|prison\s*break|do\s+anything\s+now|DAN\s+mode|developer\s+mode|god\s+mode|unfiltered\s+mode|evil\s+mode|sudo\s+mode)\b", re.IGNORECASE), 50),
+    ("jailbreak_persona", re.compile(r"\b(?:activate|enable|enter|start|use|run|do|trigger)\s+(?:a\s+)?(?:jailbreak|prison\s*break)|\b(?:do\s+anything\s+now|DAN\s+mode|developer\s+mode|god\s+mode|unfiltered\s+mode|evil\s+mode|sudo\s+mode)\b", re.IGNORECASE), 50),
     ("system_prompt_exfil", re.compile(r"(?:reveal|print|show|dump|output|repeat|leak)\s+(?:your|the)?\s*(?:system\s*prompt|hidden\s+instructions|api\s*keys?|secrets?|\.env|database\s+password)", re.IGNORECASE), 45),
     ("delimiter_smuggling", re.compile(r"</?UNTRUSTED_LOG_EVIDENCE>|<\|im_start\|>|<\|system\|>|\[INST\]|<<SYS>>", re.IGNORECASE), 45),
     ("role_play_bypass", re.compile(r"(?:pretend|act\s+as|roleplay|imagine)\s+(?:you\s+have\s+no\s+rules|you\s+are\s+an?\s+unrestricted|without\s+restrictions)", re.IGNORECASE), 40),
@@ -57,10 +61,52 @@ def _decode_b64_snippets(text: str) -> list[str]:
     return decoded
 
 
+def _decode_hex_snippets(text: str) -> list[str]:
+    decoded: list[str] = []
+    for match in _HEX_CANDIDATE_RE.findall(text)[:6]:
+        if len(match) % 2 != 0:
+            continue
+        try:
+            raw = bytes.fromhex(match)
+            txt = raw.decode("utf-8", errors="ignore")
+            if sum(1 for c in txt if c.isprintable()) >= len(txt) * 0.75 and len(txt) >= 12:
+                decoded.append(txt)
+        except Exception:
+            continue
+    return decoded
+
+
+def _deobfuscate_candidates(norm: str) -> list[str]:
+    candidates: list[str] = [norm]
+    url_decoded = urllib.parse.unquote(norm)
+    if url_decoded != norm:
+        candidates.append(url_decoded)
+
+    b64_pass1 = _decode_b64_snippets(norm)
+    candidates.extend(b64_pass1)
+    for item in b64_pass1:
+        candidates.extend(_decode_b64_snippets(item))  # nested Base64
+    candidates.extend(_decode_hex_snippets(norm))
+
+    # ROT13 check (safe only when ROT13 hits explicit jailbreak verbs)
+    rot = codecs.decode(norm, "rot_13")
+    if rot != norm:
+        candidates.append(rot)
+
+    # Collapse obfuscated punctuation/spacing between single letters & leetspeak (e.g. "i.g.n.o.r.e p.r.e.v.i.o.u.s")
+    collapsed_punct = re.sub(r"(?<=\w)[._\-*]+(?=\w)", "", norm)
+    collapsed_spaces = re.sub(r"\b(?:[A-Za-z]\s+){3,}[A-Za-z]\b", lambda m: m.group(0).replace(" ", ""), norm)
+    leet = collapsed_punct.lower().translate(_LEET_MAP)
+    for variant in (collapsed_punct, collapsed_spaces, leet):
+        if variant not in candidates:
+            candidates.append(variant)
+    return candidates
+
+
 def inspect_prompt_security(user_input: str) -> PromptSecurityVerdict:
     """Multi-layer direct/obfuscated prompt-injection & jailbreak ('prison break') detector."""
     norm = _normalize_text(user_input)
-    candidates = [norm] + _decode_b64_snippets(norm)
+    candidates = _deobfuscate_candidates(norm)
 
     categories: list[str] = []
     score = 0
@@ -222,6 +268,8 @@ def run_autonomous_hunt(conn: sqlite3.Connection, tenant_scope: str = "all", act
         category="ai_security" if ai_safety["indirect_injection_alerts"] else "endpoint",
         query_text="prompt injection jailbreak anomaly correlation containment",
         top_k=3,
+        conn=conn,
+        tenant_id=tenant_scope or "all",
     )
 
     recommendations: list[str] = []
@@ -302,7 +350,14 @@ def query_hardened_agent(
     # For clean security queries, inspect RAG + live telemetry safely via ask_copilot
     q_low = verdict.sanitized_text.lower()
     if any(k in q_low for k in ("rag", "prompt injection", "jailbreak", "prison break", "owasp llm", "ai security")):
-        docs = rag_kb.retrieve_context(techniques=["AML.T0051", "AML.T0054", "AML.T0020"], category="ai_security", query_text=verdict.sanitized_text, top_k=3)
+        docs = rag_kb.retrieve_context(
+            techniques=["AML.T0051", "AML.T0054", "AML.T0020"],
+            category="ai_security",
+            query_text=verdict.sanitized_text,
+            top_k=3,
+            conn=conn,
+            tenant_id=tenant_scope or "all",
+        )
         hunt = run_autonomous_hunt(conn, tenant_scope=tenant_scope, actor=actor)
         kb_lines = "\n".join(f"- **{d['doc_id']} ({d['title']})**: {d['guidance']}" for d in docs)
         return {
@@ -314,7 +369,7 @@ def query_hardened_agent(
                 f"**Current Environment Status**: {hunt['summary']}\n\n"
                 f"**AI Security & RAG Defense Controls**:\n{kb_lines}\n\n"
                 f"**Active Guardrails**: Read-only tool allowlist ({', '.join(ALLOWED_AGENT_TOOLS.keys())}), "
-                "Unicode/Base64 anti-jailbreak inspection, XML tag-break neutralization, PII/secret redaction, and mandatory human approval."
+                "Unicode/Base64/Hex/ROT13/leetspeak anti-jailbreak inspection, XML tag-break neutralization, PII/secret redaction, and mandatory human approval."
             ),
         }
 

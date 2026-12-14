@@ -358,32 +358,74 @@
         <section id="page-intel" class="page-panel">
           <div class="page-header">
             <div>
-              <h1 class="page-title">Threat Intelligence</h1>
-              <div class="page-sub">IOC feeds, reputation enrichment, associated campaigns &amp; MITRE ATT&amp;CK mappings</div>
+              <h1 class="page-title">Threat Intelligence, VirusTotal &amp; URLscan</h1>
+              <div class="page-sub">Deep IP/Hash/URL investigation, passive DNS &amp; malware history, URLscan.io captures, CVE detection &amp; cryptographic File Integrity</div>
             </div>
           </div>
-          <div class="grid-2">
-            <div class="card">
-              <div class="card-head"><h2 class="card-title">IOC Investigation &amp; Enrichment</h2></div>
-              <textarea id="ti-enrich-input" rows="3" placeholder="Paste IP, domain, SHA256, package, or raw Splunk log..."></textarea>
-              <button class="btn btn-primary btn-sm" id="btn-ti-enrich" style="margin-top:8px;">Enrich Indicator(s)</button>
-              <div id="ti-enrich-out" style="margin-top:10px;"></div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-head">
+              <h2 class="card-title">Deep Threat Investigator (VirusTotal v3 + URLscan.io + History + Vulnerabilities)</h2>
+              <span class="muted" style="font-size:12px;">Checks IP history, passive DNS, file signers, CVEs &amp; URL captures</span>
             </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="intel-deep-input" style="flex:1;min-width:260px;" placeholder="Enter IP (e.g. 185.220.101.47), SHA256/MD5 hash, URL (https://...), Domain, or CVE..." />
+              <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:12px;white-space:nowrap;">
+                <input id="intel-active-urlscan" type="checkbox" style="width:auto;" /> Active URLscan.io Submit
+              </label>
+              <button class="btn btn-primary btn-sm" id="btn-intel-deep" type="button">Run Deep Investigation</button>
+            </div>
+            <div id="intel-deep-out" style="margin-top:12px;"></div>
+          </div>
+
+          <div class="grid-2" style="margin-bottom:14px;">
             <div class="card">
-              <div class="card-head"><h2 class="card-title">Add Indicator to Threat Feed</h2></div>
+              <div class="card-head"><h2 class="card-title">File Integrity &amp; Hash Verification (SHA-256 + VirusTotal)</h2></div>
+              <div class="muted" style="font-size:12px;margin-bottom:8px;">Hash computed locally in browser via WebCrypto (file bytes never leave your machine).</div>
+              <input id="fim-file-picker" type="file" style="margin-bottom:8px;" />
               <div class="form-grid">
-                <input id="ti-new-ind" placeholder="Indicator value" />
+                <input id="fim-file-name" placeholder="File name or path (e.g. updater.exe)" />
+                <input id="fim-sha256" class="mono" placeholder="SHA-256 / SHA-1 / MD5 hash" />
+                <input id="fim-expected-sha256" class="mono" placeholder="Optional Expected SHA-256 checksum" />
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+                <button class="btn btn-primary btn-sm role-write" id="btn-fim-verify" type="button">Verify Integrity &amp; VT</button>
+                <button class="btn btn-sm role-write" id="btn-fim-baseline" type="button">Register Trusted Baseline</button>
+              </div>
+              <div id="fim-out" style="margin-top:10px;"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Batch IOC Extractor &amp; Feed Manager</h2></div>
+              <textarea id="ti-enrich-input" rows="2" placeholder="Paste raw syslog, Splunk event, or bulk IPs/hashes to extract..."></textarea>
+              <button class="btn btn-sm" id="btn-ti-enrich" style="margin-top:6px;margin-bottom:10px;">Batch Extract &amp; Enrich</button>
+              <div id="ti-enrich-out" style="margin-bottom:10px;"></div>
+              <div class="form-grid">
+                <input id="ti-new-ind" placeholder="Add IOC value" />
                 <select id="ti-new-type">
-                  <option value="ip">IP</option><option value="domain">Domain</option><option value="sha256">SHA256</option><option value="package">Package</option><option value="email">Email</option>
+                  <option value="ip">IP</option><option value="domain">Domain</option><option value="sha256">SHA256</option><option value="url">URL</option><option value="package">Package</option><option value="email">Email</option>
                 </select>
                 <select id="ti-new-sev">
                   <option value="critical">Critical</option><option value="high" selected>High</option><option value="medium">Medium</option>
                 </select>
               </div>
-              <input id="ti-new-desc" placeholder="Campaign or threat context" style="margin-bottom:8px;" />
-              <button class="btn btn-primary btn-sm role-write" id="btn-ti-add">Save Indicator</button>
+              <div style="display:flex;gap:8px;">
+                <input id="ti-new-desc" placeholder="Campaign or threat context" style="flex:1;" />
+                <button class="btn btn-primary btn-sm role-write" id="btn-ti-add">Save IOC</button>
+              </div>
             </div>
           </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-head"><h2 class="card-title">File Integrity Baselines Registry</h2></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>File Name / Path</th><th>Expected SHA-256</th><th>Last Observed</th><th>Integrity State</th><th>Signer</th><th>Updated</th></tr></thead>
+                <tbody id="fim-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">IOC Repository</h2>
@@ -599,6 +641,25 @@
             </div>
             <div class="muted" style="margin-top:6px;font-size:11px;">
               Tip for local Ollama with cloud hosting: run <code class="mono">cloudflared tunnel --url http://localhost:11434</code> (or <code class="mono">ngrok http 11434</code>) and paste the HTTPS URL into Endpoint URL.
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px;margin-bottom:0;">
+            <div class="card-head">
+              <h2 class="card-title">5. Threat Intelligence API Connectors (VirusTotal v3 &amp; URLscan.io)</h2>
+              <span class="muted" id="int-ti-status-label"></span>
+            </div>
+            <div class="form-grid">
+              <div><label>VirusTotal v3 API Key (IP, Hash, Integrity, CVE)</label><input id="int-vt-key" type="password" placeholder="Paste VT API key or leave blank to keep existing" /></div>
+              <div><label>URLscan.io API Key (Active URL Scan &amp; History)</label><input id="int-urlscan-key" type="password" placeholder="Paste URLscan API key or leave blank to keep existing" /></div>
+              <div><label>AbuseIPDB API Key (Optional)</label><input id="int-abuse-key" type="password" placeholder="Optional AbuseIPDB key" /></div>
+              <div><label>AlienVault OTX Key (Optional)</label><input id="int-otx-key" type="password" placeholder="Optional OTX key" /></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-primary btn-sm role-write" id="btn-int-save-ti" type="button">Save Threat Intel Keys</button>
+              <button class="btn btn-sm" id="btn-int-test-vt" type="button">Test VirusTotal</button>
+              <button class="btn btn-sm" id="btn-int-test-urlscan" type="button">Test URLscan.io</button>
+              <span class="muted" id="int-ti-test-status" style="font-size:12px;"></span>
             </div>
           </div>
         </section>

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -26,7 +27,8 @@ from app.db import (
     utc_now,
     verify_audit_chain,
 )
-from app.engine import ai_engine, cyber_agent, detector, scenarios, sentinel_connector, soar, splunk_connector, threat_intel
+from app.engine import ai_engine, cyber_agent, detector, ml_detector, rag_kb, scenarios, sentinel_connector, soar, splunk_connector, threat_intel, vt_urlscan
+from ml import evaluate as ml_eval
 from app.models import (
     AgentActionRequest,
     AIChatRequest,
@@ -35,32 +37,41 @@ from app.models import (
     CollectorTokenCreateRequest,
     DetectionRuleToggleRequest,
     EndpointTelemetryBatch,
+    FileIntegrityCheckRequest,
     IOCCreateRequest,
     IOCEnrichRequest,
     IncidentStatusUpdate,
+    IntelInvestigateRequest,
     LLMConfigUpdate,
     LogIngestRequest,
     LoginRequest,
     MFAVerifyRequest,
+    MLEvalRunRequest,
     PasswordResetConfirmRequest,
     PasswordResetRequest,
     PlaybookApproveRequest,
     PlaybookRunRequest,
     PlaybookToggleRequest,
+    RAGDocumentCreateRequest,
     RegisterRequest,
+    SOARIntegrationRequest,
     ScenarioRunRequest,
     SentinelConfigUpdate,
     SentinelPullRequest,
     SplunkConfigUpdate,
     SplunkPullRequest,
+    TIProvidersConfigUpdate,
+    URLScanSubmitRequest,
     UserRoleUpdateRequest,
 )
 from app.security import (
     SlidingWindowRateLimiter,
     constant_time_equals,
     is_production_env,
+    resolve_client_ip,
     safe_csv_cell,
     safe_error_message,
+    validate_production_config,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -81,13 +92,21 @@ CSP_POLICY = (
 )
 
 
-def _purge_simulated_data(conn: sqlite3.Connection) -> dict[str, int]:
-    sim_filter = (
-        "scenario_id LIKE 'SCN-%' OR scenario_id IN "
-        "('SPLUNK-SIEM-PULL', 'SPLUNK-SIM-PULL', 'MS-SENTINEL-PULL', 'MS-SENTINEL-SIM-PULL')"
-    )
-    alerts_del = conn.execute(f"DELETE FROM alerts WHERE {sim_filter}").rowcount
-    inc_del = conn.execute(f"DELETE FROM incidents WHERE {sim_filter}").rowcount
+def _purge_simulated_data(conn: Any) -> dict[str, int]:
+    alerts_del = conn.execute(
+        """
+        DELETE FROM alerts
+        WHERE scenario_id LIKE 'SCN-%'
+           OR scenario_id IN ('SPLUNK-SIEM-PULL', 'SPLUNK-SIM-PULL', 'MS-SENTINEL-PULL', 'MS-SENTINEL-SIM-PULL')
+        """
+    ).rowcount
+    inc_del = conn.execute(
+        """
+        DELETE FROM incidents
+        WHERE scenario_id LIKE 'SCN-%'
+           OR scenario_id IN ('SPLUNK-SIEM-PULL', 'SPLUNK-SIM-PULL', 'MS-SENTINEL-PULL', 'MS-SENTINEL-SIM-PULL')
+        """
+    ).rowcount
     conn.execute("DELETE FROM incident_alerts WHERE incident_id NOT IN (SELECT id FROM incidents) OR alert_id NOT IN (SELECT id FROM alerts)")
     conn.execute("DELETE FROM playbook_runs WHERE incident_id IS NOT NULL AND incident_id NOT IN (SELECT id FROM incidents)")
 
@@ -133,6 +152,7 @@ def _purge_simulated_data(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def bootstrap_platform() -> None:
+    validate_production_config()
     init_db()
     with get_conn() as conn:
         threat_intel.seed_threat_intel(conn)
@@ -170,10 +190,8 @@ if allowed_origins:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if fwd:
-        return fwd
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    return resolve_client_ip(peer, request.headers.get("x-forwarded-for", ""))
 
 
 @app.middleware("http")
@@ -488,7 +506,14 @@ def get_postgres_rls_template(_current_user: auth.UserContext = Depends(require_
     return PlainTextResponse(generate_postgres_rls_ddl(), media_type="text/plain")
 
 
-# --- CORE SOC OPERATIONS ---
+def _minutes_between(start_iso: str, end_iso: str) -> float | None:
+    try:
+        s = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+        e = datetime.fromisoformat(end_iso.replace("Z", "+00:00"))
+        diff = (e - s).total_seconds() / 60.0
+        return max(0.1, diff)
+    except Exception:
+        return None
 @app.get("/api/dashboard")
 def get_dashboard(
     tenant_id: Annotated[str, Query()] = "",
@@ -531,7 +556,20 @@ def get_dashboard(
         playbooks_enabled = conn.execute("SELECT COUNT(*) AS c FROM playbooks WHERE enabled = 1").fetchone()["c"]
         rules_enabled = conn.execute("SELECT COUNT(*) AS c FROM detection_rules WHERE enabled = 1").fetchone()["c"]
         containment_rate = round((contained_incidents / len(incidents)) * 100) if incidents else 0
-        mttr_minutes = 14 if contained_incidents else 0
+        mttr_samples = [
+            _minutes_between(i["created_at"], i["updated_at"])
+            for i in incidents
+            if i["status"] in ("contained", "resolved", "closed")
+        ]
+        valid_mttr = [m for m in mttr_samples if m is not None]
+        mttr_minutes = round(sum(valid_mttr) / len(valid_mttr), 1) if valid_mttr else 0
+
+        mttd_samples = [
+            _minutes_between(a["created_at"], a["updated_at"])
+            for a in alerts
+        ]
+        valid_mttd = [m for m in mttd_samples if m is not None]
+        mttd_minutes = round(sum(valid_mttd) / len(valid_mttd), 1) if valid_mttd else 0
         timeline_series = [
             {
                 "id": a["id"],
@@ -567,7 +605,7 @@ def get_dashboard(
                 "avg_ml_score": round(ml_sum / len(alerts)) if alerts else 0,
                 "ml_anomalies": ml_anomalies,
                 "mttr_minutes": mttr_minutes,
-                "mttd_minutes": 1 if alerts else 0,
+                "mttd_minutes": mttd_minutes,
             },
             "severity_breakdown": sev_counts,
             "category_breakdown": cat_counts,
@@ -1078,6 +1116,71 @@ def get_cyber_agent_status(current_user: auth.UserContext = Depends(require_view
         }
 
 
+@app.get("/api/rag/documents")
+def list_rag_kb(current_user: auth.UserContext = Depends(require_viewer)) -> list[dict[str, Any]]:
+    scoped_tenant = auth.enforce_tenant(current_user, "")
+    with get_conn() as conn:
+        return rag_kb.list_rag_documents(conn, tenant_id=scoped_tenant)
+
+
+@app.post("/api/rag/documents")
+def create_rag_kb_doc(
+    req: RAGDocumentCreateRequest,
+    current_user: auth.UserContext = Depends(require_engineer),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, req.tenant_id) or "all"
+    with get_conn() as conn:
+        try:
+            return rag_kb.add_rag_document(
+                conn=conn,
+                title=req.title,
+                category=req.category,
+                guidance=req.guidance,
+                techniques=req.techniques,
+                spl_query=req.spl_query,
+                tenant_id=scoped_tenant,
+                actor=current_user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/ai/usage")
+def get_ai_telemetry_usage(current_user: auth.UserContext = Depends(require_viewer)) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, "")
+    with get_conn() as conn:
+        return ai_engine.get_llm_usage_summary(conn, tenant_id=scoped_tenant)
+
+
+@app.get("/api/ml/evaluate")
+def get_ml_evaluation(_current_user: auth.UserContext = Depends(require_viewer)) -> dict[str, Any]:
+    with get_conn() as conn:
+        history = [dict(r) for r in conn.execute("SELECT * FROM ml_evaluations ORDER BY evaluated_at DESC LIMIT 10").fetchall()]
+        det = ml_detector.get_anomaly_detector()
+        live_eval = ml_eval.evaluate_detector(detector=det)
+        return {"current": live_eval, "history": history}
+
+
+@app.post("/api/ml/evaluate")
+def run_ml_evaluation(
+    req: MLEvalRunRequest | None = None,
+    current_user: auth.UserContext = Depends(require_engineer),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        det = ml_detector.get_anomaly_detector()
+        retrain_info = None
+        if req and req.retrain_from_feedback:
+            retrain_info = det.retrain_from_feedback(conn)
+        result = ml_eval.evaluate_and_record(
+            conn=conn,
+            actor=current_user.email,
+            threshold=req.threshold if req else None,
+        )
+        if retrain_info:
+            result["retrain_summary"] = retrain_info
+        return result
+
+
 @app.get("/api/iocs")
 @app.get("/api/threat-intelligence")
 def get_iocs(
@@ -1101,6 +1204,137 @@ def upsert_ioc(req: IOCCreateRequest, current_user: auth.UserContext = Depends(r
 def enrich_ioc(req: IOCEnrichRequest, _current_user: auth.UserContext = Depends(require_viewer)) -> dict[str, Any]:
     with get_conn() as conn:
         return threat_intel.enrich_indicators(conn, req.query)
+
+
+@app.get("/api/intel/providers")
+def get_ti_providers(_current_user: auth.UserContext = Depends(require_viewer)) -> dict[str, Any]:
+    with get_conn() as conn:
+        return vt_urlscan.get_ti_provider_config(conn, include_secrets=False)
+
+
+@app.put("/api/intel/providers")
+def save_ti_providers(
+    req: TIProvidersConfigUpdate,
+    current_user: auth.UserContext = Depends(require_engineer),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        return vt_urlscan.update_ti_provider_config(
+            conn=conn,
+            virustotal_api_key=req.virustotal_api_key,
+            urlscan_api_key=req.urlscan_api_key,
+            abuseipdb_api_key=req.abuseipdb_api_key,
+            otx_api_key=req.otx_api_key,
+            actor=current_user.email,
+        )
+
+
+@app.post("/api/intel/providers/{provider}/test")
+def test_ti_provider_connection(
+    provider: str,
+    current_user: auth.UserContext = Depends(require_engineer),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        res = vt_urlscan.test_ti_provider(conn, provider)
+        record_audit(conn, current_user.email, "TI_PROVIDER_TESTED", provider, f"ok={res.get('ok')}")
+        return res
+
+
+@app.post("/api/intel/investigate")
+def investigate_indicator_endpoint(
+    req: IntelInvestigateRequest,
+    current_user: auth.UserContext = Depends(require_viewer),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, req.tenant_id) or "acme-corp"
+    with get_conn() as conn:
+        try:
+            return vt_urlscan.investigate_indicator_deep(
+                conn=conn,
+                indicator=req.indicator,
+                indicator_type=req.indicator_type,
+                submit_active_urlscan=req.submit_active_urlscan,
+                urlscan_visibility=req.urlscan_visibility,
+                expected_sha256=req.expected_sha256,
+                file_name=req.file_name,
+                tenant_id=scoped_tenant,
+                actor=current_user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/intel/urlscan/submit")
+def submit_urlscan_endpoint(
+    req: URLScanSubmitRequest,
+    current_user: auth.UserContext = Depends(require_analyst),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, req.tenant_id) or "acme-corp"
+    with get_conn() as conn:
+        try:
+            return vt_urlscan.submit_urlscan(
+                conn=conn,
+                target_url=req.url,
+                visibility=req.visibility,
+                tenant_id=scoped_tenant,
+                actor=current_user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/intel/urlscan/{scan_uuid}")
+def get_urlscan_result_endpoint(
+    scan_uuid: str,
+    _current_user: auth.UserContext = Depends(require_viewer),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        try:
+            return vt_urlscan.fetch_urlscan_result(conn, scan_uuid)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/intel/history")
+def get_indicator_history_endpoint(
+    indicator: Annotated[str, Query(min_length=1, max_length=500)],
+    tenant_id: Annotated[str, Query()] = "",
+    current_user: auth.UserContext = Depends(require_viewer),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, tenant_id)
+    with get_conn() as conn:
+        return vt_urlscan.get_indicator_history(conn, indicator=indicator, tenant_id=scoped_tenant)
+
+
+@app.get("/api/intel/file-integrity")
+def list_file_integrity_endpoint(
+    tenant_id: Annotated[str, Query()] = "",
+    current_user: auth.UserContext = Depends(require_viewer),
+) -> list[dict[str, Any]]:
+    scoped_tenant = auth.enforce_tenant(current_user, tenant_id)
+    with get_conn() as conn:
+        return vt_urlscan.list_file_integrity_baselines(conn, tenant_id=scoped_tenant)
+
+
+@app.post("/api/intel/file-integrity")
+def check_file_integrity_endpoint(
+    req: FileIntegrityCheckRequest,
+    current_user: auth.UserContext = Depends(require_analyst),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, req.tenant_id) or "acme-corp"
+    with get_conn() as conn:
+        try:
+            return vt_urlscan.verify_or_register_file_integrity(
+                conn=conn,
+                file_name=req.file_name,
+                sha256=req.sha256,
+                expected_sha256=req.expected_sha256,
+                register_baseline=req.register_baseline,
+                signer_subject=req.signer_subject,
+                notes=req.notes,
+                tenant_id=scoped_tenant,
+                actor=current_user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/mitre")
@@ -1199,6 +1433,7 @@ def get_integrations_status(current_user: auth.UserContext = Depends(require_vie
         sp = splunk_connector.get_splunk_config(conn)
         ms = sentinel_connector.get_sentinel_config(conn)
         llm = ai_engine.get_llm_config(conn)
+        ti_cfg = vt_urlscan.get_ti_provider_config(conn)
         ioc_cnt = conn.execute("SELECT COUNT(*) AS c FROM iocs").fetchone()["c"]
         rule_cnt = conn.execute("SELECT COUNT(*) AS c FROM detection_rules WHERE enabled = 1").fetchone()["c"]
         if scoped_tenant:
@@ -1283,6 +1518,24 @@ def get_integrations_status(current_user: auth.UserContext = Depends(require_vie
                 "configured": True,
                 "details": f"{ioc_cnt} active IOCs (TorExit, OTX, Feodo, OpenSSF)",
                 "last_sync": now,
+            },
+            {
+                "id": "virustotal-v3",
+                "name": "VirusTotal API v3 (IP, Hash, File Integrity & CVE)",
+                "category": "Threat Intel",
+                "status": "connected" if ti_cfg["has_virustotal_key"] else "standby_fallback",
+                "configured": ti_cfg["has_virustotal_key"],
+                "details": f"Key: {ti_cfg['virustotal_key_preview'] or 'Not configured'} · Checks IP/Domain/URL/File Hashes, passive DNS, signers & CVEs",
+                "last_sync": ti_cfg.get("updated_at") or now,
+            },
+            {
+                "id": "urlscan-io",
+                "name": "URLscan.io (Active Scan, History & Web Sec Headers)",
+                "category": "Threat Intel",
+                "status": "connected" if ti_cfg["has_urlscan_key"] else "public_search_only",
+                "configured": ti_cfg["has_urlscan_key"],
+                "details": f"Key: {ti_cfg['urlscan_key_preview'] or 'Public search'} · Historical captures, screenshots, TLS & CSP/HSTS checks",
+                "last_sync": ti_cfg.get("updated_at") or now,
             },
             {
                 "id": "openai-gemini-api",
@@ -1464,6 +1717,35 @@ def toggle_playbook(
         return {"id": playbook_id, "enabled": bool(enabled), "auto_execute": bool(auto_exec)}
 
 
+@app.get("/api/soar/integrations")
+def list_soar_adapters(current_user: auth.UserContext = Depends(require_viewer)) -> list[dict[str, Any]]:
+    scoped_tenant = auth.enforce_tenant(current_user, "")
+    with get_conn() as conn:
+        return soar.list_soar_integrations(conn, tenant_id=scoped_tenant)
+
+
+@app.put("/api/soar/integrations")
+def save_soar_adapter(
+    req: SOARIntegrationRequest,
+    current_user: auth.UserContext = Depends(require_engineer),
+) -> dict[str, Any]:
+    scoped_tenant = auth.enforce_tenant(current_user, req.tenant_id) or "acme-corp"
+    with get_conn() as conn:
+        try:
+            return soar.upsert_soar_integration(
+                conn=conn,
+                kind=req.kind,
+                name=req.name,
+                webhook_url=req.webhook_url,
+                tenant_id=scoped_tenant,
+                auth_token=req.auth_token,
+                enabled=req.enabled,
+                actor=current_user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/scenarios")
 def get_scenarios(_current_user: auth.UserContext = Depends(require_viewer)) -> list[dict[str, Any]]:
     return scenarios.list_scenarios()
@@ -1550,7 +1832,9 @@ def receive_splunk_webhook(
 ) -> dict[str, Any]:
     """Receive authenticated real-time Splunk Alert Action webhooks or HEC event JSON."""
     tok_tenant, actor = _resolve_collector_auth(request, required_scope="splunk")
-    effective_tenant = tok_tenant if not tenant_id else tok_tenant
+    if tenant_id and tok_tenant != "all" and tenant_id != tok_tenant:
+        raise HTTPException(status_code=403, detail="Cross-tenant webhook ingestion is forbidden for this collector token.")
+    effective_tenant = tenant_id or tok_tenant or "acme-corp"
     raw_ev = payload.get("result") or payload.get("event") or payload
     src = f"splunk:{payload.get('sourcetype', payload.get('search_name', 'webhook'))}"
     with get_conn() as conn:
@@ -1796,23 +2080,33 @@ def purge_simulated_data(current_user: auth.UserContext = Depends(require_engine
 @app.post("/api/system/reset-demo")
 def reset_demo(
     seed_default: bool = Query(default=False),
+    tenant_id: Annotated[str, Query()] = "",
     current_user: auth.UserContext = Depends(require_admin),
 ) -> dict[str, Any]:
+    if is_production_env() and os.environ.get("ALLOW_DEMO_RESET", "").strip() != "1":
+        raise HTTPException(status_code=403, detail="Demo reset endpoint is disabled in production.")
     with get_conn() as conn:
-        conn.executescript(
-            """
-            DELETE FROM incident_alerts;
-            DELETE FROM incidents;
-            DELETE FROM alerts;
-            DELETE FROM playbook_runs;
-            DELETE FROM entity_states;
-            UPDATE iocs SET hit_count = 0;
-            """
-        )
+        if tenant_id:
+            conn.execute("DELETE FROM incident_alerts WHERE incident_id IN (SELECT id FROM incidents WHERE tenant_id = ?)", (tenant_id,))
+            conn.execute("DELETE FROM incidents WHERE tenant_id = ?", (tenant_id,))
+            conn.execute("DELETE FROM alerts WHERE tenant_id = ?", (tenant_id,))
+            target_scope = tenant_id
+        else:
+            conn.executescript(
+                """
+                DELETE FROM incident_alerts;
+                DELETE FROM incidents;
+                DELETE FROM alerts;
+                DELETE FROM playbook_runs;
+                DELETE FROM entity_states;
+                UPDATE iocs SET hit_count = 0;
+                """
+            )
+            target_scope = "all"
         if seed_default:
             scenarios.seed_initial_demo_scenario(conn)
-        record_audit(conn, current_user.email, "DEMO_RESET", "system", f"seed_default={seed_default} (audit_logs preserved)")
-        return {"status": "reset_complete", "seed_default": seed_default}
+        record_audit(conn, current_user.email, "DEMO_RESET", target_scope, f"seed_default={seed_default} (audit_logs preserved)")
+        return {"status": "reset_complete", "seed_default": seed_default, "tenant_scope": target_scope}
 
 
 @app.get("/api/settings/llm")

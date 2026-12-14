@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+import uuid
 from typing import Any
 
+from app.db import json_loads, record_audit, utc_now
 from app.security import redact_secrets_and_pii
 
 INJECTION_PATTERNS = [
@@ -101,27 +104,139 @@ def sanitize_untrusted_log(raw_log: Any, redact_pii: bool = True) -> dict[str, A
     }
 
 
+def add_rag_document(
+    conn: Any,
+    title: str,
+    category: str,
+    guidance: str,
+    techniques: list[str] | None = None,
+    spl_query: str = "",
+    tenant_id: str = "all",
+    actor: str = "Security Engineer",
+) -> dict[str, Any]:
+    """Validate against prompt injection/poisoning and store a tenant-scoped IR knowledge doc."""
+    guard = sanitize_untrusted_log(f"{title}\n{guidance}\n{spl_query}", redact_pii=True)
+    if guard["prompt_injection_detected"]:
+        record_audit(conn, actor, "RAG_POISONING_BLOCKED", title[:60], "Rejected adversarial RAG document upload", result="denied", tenant_id=tenant_id)
+        raise ValueError("Document rejected by RAG poisoning guardrail (prompt-injection pattern detected).")
+
+    doc_id = f"KB-CUST-{uuid.uuid4().hex[:8].upper()}"
+    now = utc_now()
+    techs = [str(t).strip() for t in (techniques or []) if str(t).strip()][:12]
+    conn.execute(
+        """
+        INSERT INTO rag_documents (id, tenant_id, title, category, techniques_json, spl_query, guidance, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (doc_id, tenant_id or "all", title.strip()[:140], category.strip()[:40], json.dumps(techs), spl_query.strip()[:800], guidance.strip()[:3000], actor, now),
+    )
+    record_audit(conn, actor, "RAG_DOCUMENT_ADDED", doc_id, f"title={title[:60]}, tenant={tenant_id}", tenant_id=tenant_id or "all")
+    return {
+        "doc_id": doc_id,
+        "tenant_id": tenant_id or "all",
+        "title": title.strip()[:140],
+        "category": category.strip()[:40],
+        "techniques": techs,
+        "spl_query": spl_query.strip()[:800],
+        "guidance": guidance.strip()[:3000],
+        "created_at": now,
+    }
+
+
+def list_rag_documents(conn: Any, tenant_id: str = "") -> list[dict[str, Any]]:
+    docs = [dict(d, tenant_id="all", source="builtin") for d in SECURITY_KB]
+    try:
+        if tenant_id and tenant_id != "all":
+            rows = conn.execute(
+                "SELECT * FROM rag_documents WHERE tenant_id IN (?, 'all') ORDER BY created_at DESC",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM rag_documents ORDER BY created_at DESC").fetchall()
+        for r in rows:
+            docs.append(
+                {
+                    "doc_id": r["id"],
+                    "tenant_id": r["tenant_id"],
+                    "title": r["title"],
+                    "category": r["category"],
+                    "techniques": json_loads(r["techniques_json"], []),
+                    "spl_query": r["spl_query"],
+                    "guidance": r["guidance"],
+                    "source": "custom",
+                    "created_at": r["created_at"],
+                }
+            )
+    except Exception:
+        pass
+    return docs
+
+
+def _vector_cosine_scores(query: str, corpus: list[str]) -> list[float]:
+    if not query.strip() or not corpus:
+        return [0.0] * len(corpus)
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+
+        vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), lowercase=True)
+        mat = vec.fit_transform(corpus + [query])
+        sims = cosine_similarity(mat[-1], mat[:-1]).flatten()
+        return [float(x) for x in sims]
+    except Exception:
+        # Pure-Python BM25-style TF-IDF fallback
+        q_toks = re.findall(r"[a-z0-9_.-]{2,}", query.lower())
+        if not q_toks:
+            return [0.0] * len(corpus)
+        n_docs = len(corpus)
+        doc_toks = [re.findall(r"[a-z0-9_.-]{2,}", d.lower()) for d in corpus]
+        scores: list[float] = []
+        for toks in doc_toks:
+            if not toks:
+                scores.append(0.0)
+                continue
+            sc = 0.0
+            for qt in set(q_toks):
+                df = sum(1 for dt in doc_toks if qt in dt)
+                idf = math.log((n_docs + 1.0) / (df + 0.5)) + 1.0
+                tf = toks.count(qt) / max(1, len(toks))
+                sc += tf * idf
+            scores.append(sc)
+        return scores
+
+
 def retrieve_context(
     techniques: list[str] | None = None,
     category: str = "",
     query_text: str = "",
     top_k: int = 3,
+    conn: Any = None,
+    tenant_id: str = "all",
 ) -> list[dict[str, Any]]:
-    """Retrieve relevant MITRE / Splunk SPL / IR guidance documents from the local RAG KB."""
+    """Hybrid BM25 + vector cosine similarity + MITRE metadata RAG retrieval."""
+    docs = list_rag_documents(conn, tenant_id=tenant_id) if conn is not None else list(SECURITY_KB)
     tech_set = set(techniques or [])
     q_tokens = set(re.findall(r"[a-z0-9_.-]{3,}", query_text.lower()))
+    corpus = [
+        f"{d['title']} {d['category']} {' '.join(d.get('techniques', []))} {d['guidance']} {d.get('spl_query', '')}"
+        for d in docs
+    ]
+    vec_query = f"{category} {' '.join(tech_set)} {query_text}".strip()
+    vec_scores = _vector_cosine_scores(vec_query, corpus)
 
-    scored: list[tuple[int, dict[str, Any]]] = []
-    for doc in SECURITY_KB:
-        score = 0
-        if doc["category"] == category:
-            score += 4
-        score += 5 * len(tech_set & set(doc.get("techniques", [])))
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for doc, vsim in zip(docs, vec_scores):
+        score = float(vsim) * 10.0
+        if category and doc.get("category") == category:
+            score += 4.0
+        score += 5.0 * len(tech_set & set(doc.get("techniques", [])))
         doc_tokens = set(re.findall(r"[a-z0-9_.-]{3,}", (doc["title"] + " " + doc["guidance"]).lower()))
-        score += len(q_tokens & doc_tokens)
+        score += 0.6 * len(q_tokens & doc_tokens)
         if doc["doc_id"] == "KB-OWASP-LLM01":
-            score += 1
-        scored.append((score, doc))
+            score += 0.5
+        enriched = dict(doc)
+        enriched["retrieval_score"] = round(score, 3)
+        scored.append((score, enriched))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [doc for _sc, doc in scored[:top_k]]

@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import httpx
+
 from app.db import json_loads, record_audit, utc_now
+from app.security import validate_outbound_url
 
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b")
 SHA256_RE = re.compile(r"\b[a-fA-F0-9]{64}\b")
@@ -283,7 +289,159 @@ def _simulated_geo_context(indicator: str, ioc_type: str) -> dict[str, Any]:
     return {"reputation": "Artifact Check Completed"}
 
 
-def enrich_indicators(conn: sqlite3.Connection, query_text: str) -> dict[str, Any]:
+def _read_provider_key(conn: Any, col: str, env_name: str) -> str:
+    try:
+        from app.security import decrypt_secret
+
+        row = conn.execute("SELECT * FROM ti_provider_config WHERE id = 1").fetchone()
+        if row and row[col]:
+            val = decrypt_secret(row[col])
+            if val:
+                return val
+    except Exception:
+        pass
+    return os.environ.get(env_name, "").strip()
+
+
+def _fetch_live_threat_intel(indicator: str, ioc_type: str, conn: Any = None) -> dict[str, Any] | None:
+    """Query configured live Threat Intel APIs (AbuseIPDB, VirusTotal, OTX) with strict SSRF checks."""
+    abuse_key = _read_provider_key(conn, "abuseipdb_api_key_enc", "ABUSEIPDB_API_KEY") if conn is not None else os.environ.get("ABUSEIPDB_API_KEY", "").strip()
+    vt_key = _read_provider_key(conn, "virustotal_api_key_enc", "VIRUSTOTAL_API_KEY") if conn is not None else os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
+    otx_key = _read_provider_key(conn, "otx_api_key_enc", "OTX_API_KEY") if conn is not None else os.environ.get("OTX_API_KEY", "").strip()
+
+    with httpx.Client(timeout=6.0) as client:
+        if ioc_type == "ip" and _is_public_ip(indicator) and abuse_key:
+            url = validate_outbound_url("https://api.abuseipdb.com/api/v2/check", allow_private=False)
+            resp = client.get(
+                url,
+                headers={"Key": abuse_key, "Accept": "application/json"},
+                params={"ipAddress": indicator, "maxAgeInDays": "90"},
+            )
+            resp.raise_for_status()
+            d = resp.json().get("data", {})
+            conf = int(d.get("abuseConfidenceScore", 0) or 0)
+            return {
+                "provider": "abuseipdb",
+                "verdict": "malicious" if conf >= 50 else ("suspicious" if conf >= 15 else "clean"),
+                "confidence": conf,
+                "context": {
+                    "country": d.get("countryCode", "Unknown"),
+                    "asn": d.get("isp", "Unknown"),
+                    "usage_type": d.get("usageType", ""),
+                    "is_tor": bool(d.get("isTor", False)),
+                    "total_reports": int(d.get("totalReports", 0) or 0),
+                },
+            }
+
+        if vt_key and ioc_type in ("ip", "domain", "sha256"):
+            vt_path = {"ip": f"ip_addresses/{indicator}", "domain": f"domains/{indicator}", "sha256": f"files/{indicator}"}[ioc_type]
+            url = validate_outbound_url(f"https://www.virustotal.com/api/v3/{vt_path}", allow_private=False)
+            resp = client.get(url, headers={"x-apikey": vt_key})
+            resp.raise_for_status()
+            attrs = resp.json().get("data", {}).get("attributes", {})
+            stats = attrs.get("last_analysis_stats", {})
+            mal = int(stats.get("malicious", 0) or 0)
+            susp = int(stats.get("suspicious", 0) or 0)
+            total = max(1, sum(int(v or 0) for v in stats.values()))
+            conf = min(100, round(((mal * 1.0 + susp * 0.5) / total) * 100))
+            return {
+                "provider": "virustotal",
+                "verdict": "malicious" if mal >= 3 else ("suspicious" if mal > 0 or susp > 1 else "clean"),
+                "confidence": max(conf, 75 if mal >= 3 else 15),
+                "context": {
+                    "country": attrs.get("country", "Unknown"),
+                    "asn": str(attrs.get("as_owner", attrs.get("asn", "Unknown"))),
+                    "malicious_engines": mal,
+                    "suspicious_engines": susp,
+                },
+            }
+
+        if otx_key and ioc_type in ("ip", "domain", "sha256"):
+            otx_section = {"ip": "IPv4", "domain": "domain", "sha256": "file"}[ioc_type]
+            url = validate_outbound_url(f"https://otx.alienvault.com/api/v1/indicators/{otx_section}/{indicator}/general", allow_private=False)
+            resp = client.get(url, headers={"X-OTX-API-KEY": otx_key})
+            resp.raise_for_status()
+            body = resp.json()
+            pulses = int(body.get("pulse_info", {}).get("count", 0) or 0)
+            return {
+                "provider": "otx",
+                "verdict": "malicious" if pulses >= 3 else ("suspicious" if pulses > 0 else "clean"),
+                "confidence": min(95, 45 + pulses * 8) if pulses > 0 else 15,
+                "context": {
+                    "country": body.get("country_name", "Unknown"),
+                    "asn": body.get("asn", "Unknown"),
+                    "pulse_count": pulses,
+                },
+            }
+    return None
+
+
+def _lookup_external_or_fallback(conn: Any, indicator: str, ioc_type: str) -> dict[str, Any]:
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    try:
+        cached = conn.execute(
+            "SELECT * FROM threat_intel_cache WHERE indicator = ? AND fetched_at >= ? ORDER BY fetched_at DESC LIMIT 1",
+            (indicator.lower(), cutoff),
+        ).fetchone()
+        if cached:
+            payload = json_loads(cached["payload_json"], {})
+            return {
+                "verdict": cached["verdict"],
+                "confidence": cached["confidence"],
+                "source_feed": f"Live Threat Intel ({cached['provider']}, cached)",
+                "enrichment_source": f"cached:{cached['provider']}",
+                "context": payload,
+            }
+    except Exception:
+        pass
+
+    try:
+        live = _fetch_live_threat_intel(indicator, ioc_type, conn=conn)
+        if live:
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO threat_intel_cache (indicator, provider, verdict, confidence, payload_json, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(indicator, provider) DO UPDATE SET
+                    verdict = excluded.verdict,
+                    confidence = excluded.confidence,
+                    payload_json = excluded.payload_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (indicator.lower(), live["provider"], live["verdict"], live["confidence"], json.dumps(live["context"]), now),
+            )
+            return {
+                "verdict": live["verdict"],
+                "confidence": live["confidence"],
+                "source_feed": f"Live Threat Intel ({live['provider']})",
+                "enrichment_source": f"live:{live['provider']}",
+                "context": live["context"],
+            }
+    except Exception as exc:
+        geo = _simulated_geo_context(indicator, ioc_type)
+        geo["live_lookup_error"] = str(exc)[:140]
+        verdict = "suspicious" if geo.get("domain_age_days", 100) < 30 else "clean"
+        return {
+            "verdict": verdict,
+            "confidence": 55 if verdict == "suspicious" else 15,
+            "source_feed": "Synthetic Heuristic Fallback (Live TI unreachable)",
+            "enrichment_source": "synthetic_fallback",
+            "context": geo,
+        }
+
+    geo = _simulated_geo_context(indicator, ioc_type)
+    verdict = "suspicious" if geo.get("domain_age_days", 100) < 30 else "clean"
+    return {
+        "verdict": verdict,
+        "confidence": 55 if verdict == "suspicious" else 15,
+        "source_feed": "Synthetic Heuristic Fallback (No external TI API key configured)",
+        "enrichment_source": "synthetic_fallback",
+        "context": geo,
+    }
+
+
+def enrich_indicators(conn: Any, query_text: str) -> dict[str, Any]:
     extracted = extract_indicators(query_text)
     candidates: list[tuple[str, str]] = []
     for ip in extracted["ips"]:
@@ -297,7 +455,6 @@ def enrich_indicators(conn: sqlite3.Connection, query_text: str) -> dict[str, An
     for p in extracted["packages"]:
         candidates.append((p, "package"))
 
-    # If user passed a bare string that regex didn't catch, still check exact match
     stripped = query_text.strip().lower()
     if stripped and not any(c[0] == stripped for c in candidates) and " " not in stripped:
         candidates.append((stripped, "unknown"))
@@ -308,36 +465,46 @@ def enrich_indicators(conn: sqlite3.Connection, query_text: str) -> dict[str, An
         row = conn.execute("SELECT * FROM iocs WHERE LOWER(indicator) = ?", (ind.lower(),)).fetchone()
         if row:
             malicious_count += 1
+            ext = _lookup_external_or_fallback(conn, row["indicator"], row["ioc_type"])
+            ctx = dict(ext["context"])
             results.append(
                 {
                     "indicator": row["indicator"],
                     "ioc_type": row["ioc_type"],
                     "verdict": "malicious",
                     "threat_level": row["threat_level"],
-                    "confidence": row["confidence"],
+                    "confidence": max(row["confidence"], ext["confidence"]) if ext["verdict"] == "malicious" else row["confidence"],
                     "source_feed": row["source_feed"],
+                    "enrichment_source": "local_ioc_db" if ext["enrichment_source"] == "synthetic_fallback" else ext["enrichment_source"],
                     "tags": json_loads(row["tags_json"], []),
                     "mitre_techniques": json_loads(row["mitre_techniques_json"], []),
                     "description": row["description"],
-                    "context": _simulated_geo_context(row["indicator"], row["ioc_type"]),
+                    "context": ctx,
                     "hit_count": row["hit_count"],
                 }
             )
         else:
-            geo = _simulated_geo_context(ind, ioc_type)
-            verdict = "suspicious" if geo.get("domain_age_days", 100) < 30 else "clean"
+            ext = _lookup_external_or_fallback(conn, ind, ioc_type)
+            verdict = ext["verdict"]
+            if verdict == "malicious":
+                malicious_count += 1
             results.append(
                 {
                     "indicator": ind,
                     "ioc_type": ioc_type,
                     "verdict": verdict,
-                    "threat_level": "medium" if verdict == "suspicious" else "info",
-                    "confidence": 55 if verdict == "suspicious" else 15,
-                    "source_feed": "Heuristic GeoIP/WHOIS Lookup",
-                    "tags": ["newly-observed"] if verdict == "suspicious" else [],
+                    "threat_level": "high" if verdict == "malicious" else ("medium" if verdict == "suspicious" else "info"),
+                    "confidence": ext["confidence"],
+                    "source_feed": ext["source_feed"],
+                    "enrichment_source": ext["enrichment_source"],
+                    "tags": ["newly-observed"] if verdict == "suspicious" else (["live-ti-hit"] if verdict == "malicious" else []),
                     "mitre_techniques": [],
-                    "description": "No direct match in threat feeds; evaluated via local heuristic reputation.",
-                    "context": geo,
+                    "description": (
+                        "Enriched via external Threat Intelligence API."
+                        if ext["enrichment_source"].startswith(("live:", "cached:"))
+                        else "No direct match in local feeds; evaluated via synthetic heuristic fallback."
+                    ),
+                    "context": ext["context"],
                     "hit_count": 0,
                 }
             )

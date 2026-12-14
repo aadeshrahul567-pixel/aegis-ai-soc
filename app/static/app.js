@@ -716,10 +716,73 @@ document.getElementById("btn-agent-hunt").addEventListener("click", async () => 
   toast(`Agent hunt completed (${h.verdict})`);
 });
 
-// --- 5. THREAT INTEL ---
+// --- 5. THREAT INTEL (VIRUSTOTAL, URLSCAN, HISTORY, FILE INTEGRITY) ---
+function renderDeepIntelDossier(d) {
+  const vt = d.virustotal || {};
+  const usHist = d.urlscan_history || {};
+  const usAct = d.urlscan_active || null;
+  const hist = d.history || {};
+  const ai = d.ai_assessment || {};
+  const vulns = (ai.vulnerabilities_detected || []);
+  const sig = vt.integrity_signature || {};
+  const stats = vt.stats || {};
+
+  const vtHtml = vt.configured
+    ? `<div style="font-size:12px;line-height:1.5;">
+        <div><strong>Mode:</strong> ${esc(vt.mode)} · <strong>Verdict:</strong> ${sevBadge(vt.verdict === "malicious" ? "critical" : vt.verdict === "suspicious" ? "medium" : "info")}</div>
+        ${vt.stats ? `<div class="mono" style="margin-top:4px;">Engines: malicious=${stats.malicious || 0}, suspicious=${stats.suspicious || 0}, harmless=${stats.harmless || 0}, undetected=${stats.undetected || 0}</div>` : ""}
+        ${vt.as_owner ? `<div><strong>ASN / Network:</strong> ${esc(vt.as_owner)} (${esc(vt.asn || "")}) · ${esc(vt.country || "")}</div>` : ""}
+        ${vt.meaningful_name ? `<div><strong>File:</strong> ${esc(vt.meaningful_name)} (${esc(vt.type_description || "")})</div>` : ""}
+        ${sig.verified ? `<div><strong>File Signature / Integrity:</strong> <span class="mono">${esc(sig.verified)}</span> ${sig.signers ? "· " + esc(sig.signers) : ""}</div>` : ""}
+        ${(vt.passive_dns_history || []).length ? `<div style="margin-top:6px;"><strong>Passive DNS History:</strong><ul>${vt.passive_dns_history.map((r) => `<li class="mono">${esc(r.host_name || r.ip_address || "")}</li>`).join("")}</ul></div>` : ""}
+        ${(vt.communicating_malware_history || []).length ? `<div style="margin-top:6px;"><strong>Historical Communicating Malware:</strong><ul>${vt.communicating_malware_history.map((f) => `<li class="mono">${esc(f.sha256.slice(0, 18))}... (${esc(f.name || "sample")}, mal=${f.malicious})</li>`).join("")}</ul></div>` : ""}
+        ${vt.vt_link ? `<div style="margin-top:6px;"><a class="btn btn-sm" href="${esc(vt.vt_link)}" target="_blank" rel="noopener noreferrer">Open VirusTotal Report</a></div>` : ""}
+        ${vt.error ? `<div class="muted" style="color:var(--warning);">${esc(vt.error)}</div>` : ""}
+      </div>`
+    : `<div class="muted">${esc(vt.note || "VirusTotal API key not configured.")}</div>`;
+
+  const usScans = usHist.recent_scans || [];
+  const usHtml = `<div style="font-size:12px;line-height:1.5;">
+      ${usAct ? `<div style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:8px;">
+        <strong>Active URLscan Result:</strong> ${esc(usAct.status || "submitted")} ${usAct.verdict ? "· " + sevBadge(usAct.verdict === "malicious" ? "critical" : usAct.verdict === "suspicious" ? "medium" : "info") : ""}
+        ${(usAct.web_security_findings || []).length ? `<div style="margin-top:4px;"><strong>Web Header Vulnerabilities:</strong> ${esc(usAct.web_security_findings.join("; "))}</div>` : ""}
+        ${usAct.report_url ? `<div style="margin-top:6px;display:flex;gap:6px;"><a class="btn btn-sm" href="${esc(usAct.report_url)}" target="_blank" rel="noopener noreferrer">Open Report</a>${usAct.screenshot_url ? `<a class="btn btn-sm" href="${esc(usAct.screenshot_url)}" target="_blank" rel="noopener noreferrer">View Screenshot</a>` : ""}</div>` : ""}
+      </div>` : ""}
+      <div><strong>Historical URLscan Captures (${usScans.length}):</strong></div>
+      ${usScans.length ? `<ul>${usScans.map((s) => `<li><span class="mono">${fmtTime(s.time)}</span> · ${esc(s.url || s.domain)} (score=${s.score}, TLS=${esc(s.tls_issuer || "N/A")}) ${s.report_url ? `<a href="${esc(s.report_url)}" target="_blank" rel="noopener noreferrer">[Report]</a>` : ""}</li>`).join("")}</ul>` : `<div class="muted">${esc(usHist.error || "No prior URLscan captures matched this indicator.")}</div>`}
+    </div>`;
+
+  const timeline = hist.investigation_timeline || [];
+  const alerts = hist.internal_alerts || [];
+  const histHtml = `<div style="font-size:12px;">
+      <div><strong>Internal Alert Hits:</strong> ${alerts.length} · <strong>Recorded Lookups:</strong> ${timeline.length}</div>
+      ${alerts.length ? `<ul style="margin-top:4px;">${alerts.slice(0, 5).map((a) => `<li><span class="mono">${esc(a.id)}</span> · ${sevBadge(a.severity)} ${esc(a.title)} (${fmtTime(a.created_at)})</li>`).join("")}</ul>` : ""}
+      ${timeline.length ? `<ul style="margin-top:4px;">${timeline.slice(0, 5).map((h) => `<li><span class="mono">${fmtTime(h.observed_at)}</span> [${esc(h.source_provider)}] ${esc(h.verdict)} (${h.risk_score}/100) — ${esc(h.summary)}</li>`).join("")}</ul>` : ""}
+    </div>`;
+
+  return `
+    <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--panel-alt, rgba(255,255,255,0.02));">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div><strong>Unified Verdict:</strong> ${sevBadge(d.verdict === "malicious" ? "critical" : d.verdict === "suspicious" ? "high" : "info")} <span class="mono">Risk ${d.risk_score}/100 · Type: ${esc(d.indicator_type)}</span></div>
+        ${vulns.length ? `<span class="badge sev-high">Vulns: ${esc(vulns.slice(0, 4).join(", "))}</span>` : `<span class="badge sev-info">No CVEs Detected</span>`}
+      </div>
+      <div style="margin-bottom:10px;font-size:13px;">${esc(ai.summary || "")}</div>
+      <div class="grid-3">
+        <div class="card"><div class="card-head"><h3 class="card-title">VirusTotal v3 &amp; Integrity</h3></div>${vtHtml}</div>
+        <div class="card"><div class="card-head"><h3 class="card-title">URLscan.io Captures &amp; Headers</h3></div>${usHtml}</div>
+        <div class="card"><div class="card-head"><h3 class="card-title">Indicator History Timeline</h3></div>${histHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
 async function loadIntelPage() {
   const q = document.getElementById("ti-search").value.trim();
-  const iocs = await api(`/api/threat-intelligence?search=${encodeURIComponent(q)}`);
+  const qTenant = appState.tenant ? `?tenant_id=${encodeURIComponent(appState.tenant)}` : "";
+  const [iocs, baselines] = await Promise.all([
+    api(`/api/threat-intelligence?search=${encodeURIComponent(q)}`),
+    api(`/api/intel/file-integrity${qTenant}`),
+  ]);
   document.getElementById("ti-table-body").innerHTML = iocs
     .map(
       (i) => `<tr>
@@ -730,7 +793,80 @@ async function loadIntelPage() {
       </tr>`
     )
     .join("");
+  document.getElementById("fim-table-body").innerHTML = baselines.length
+    ? baselines
+        .map(
+          (b) => `<tr>
+            <td class="mono"><strong>${esc(b.file_path_or_name)}</strong></td>
+            <td class="mono" style="font-size:11px;">${esc(b.expected_sha256.slice(0, 20))}...</td>
+            <td class="mono" style="font-size:11px;">${esc((b.last_checked_sha256 || "").slice(0, 20))}...</td>
+            <td>${stPill(b.integrity_state)}</td>
+            <td>${esc(b.signer_subject || "N/A")}</td>
+            <td class="mono muted">${fmtTime(b.updated_at)}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="muted">No file integrity baselines registered yet. Select a file above to compute SHA-256 and register or verify.</td></tr>`;
 }
+
+document.getElementById("btn-intel-deep").addEventListener("click", async () => {
+  const ind = document.getElementById("intel-deep-input").value.trim();
+  if (!ind) return toast("Enter an IP, file hash, domain, URL, or CVE to investigate.");
+  const outEl = document.getElementById("intel-deep-out");
+  outEl.innerHTML = `<div class="muted">Querying VirusTotal, URLscan.io, local IOCs, and historical alert timeline...</div>`;
+  try {
+    const res = await api("/api/intel/investigate", {
+      method: "POST",
+      body: JSON.stringify({
+        indicator: ind,
+        submit_active_urlscan: document.getElementById("intel-active-urlscan").checked,
+        tenant_id: appState.tenant || "acme-corp",
+      }),
+    });
+    outEl.innerHTML = renderDeepIntelDossier(res);
+  } catch (e) {
+    outEl.innerHTML = `<div style="color:var(--danger);">${esc(e.message)}</div>`;
+  }
+});
+
+document.getElementById("fim-file-picker").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  document.getElementById("fim-file-name").value = file.name;
+  const buf = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  document.getElementById("fim-sha256").value = hex;
+  toast(`Computed local SHA-256 for ${file.name}`);
+});
+
+async function runFimAction(registerBaseline) {
+  const fileName = document.getElementById("fim-file-name").value.trim();
+  const sha256 = document.getElementById("fim-sha256").value.trim();
+  const expected = document.getElementById("fim-expected-sha256").value.trim();
+  if (!fileName || !sha256) return toast("Provide a file name and SHA-256/MD5 hash (or select a file).");
+  const r = await api("/api/intel/file-integrity", {
+    method: "POST",
+    body: JSON.stringify({
+      file_name: fileName,
+      sha256,
+      expected_sha256: expected,
+      register_baseline: registerBaseline,
+      tenant_id: appState.tenant || "acme-corp",
+    }),
+  });
+  const vt = r.virustotal || {};
+  document.getElementById("fim-out").innerHTML = `<div style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+    <strong>Integrity Status:</strong> ${esc(r.integrity_status)} · <strong>VT Verdict:</strong> ${esc(vt.verdict || "unconfigured")}
+    ${vt.integrity_signature ? `<div>Signer: ${esc(vt.integrity_signature.verified || "")} (${esc(vt.integrity_signature.signers || "none")})</div>` : ""}
+    ${r.tamper_alert ? `<div style="color:var(--danger);">Tamper Alert Raised: ${esc(r.tamper_alert.alert_id)}</div>` : ""}
+  </div>`;
+  toast(`File Integrity: ${r.integrity_status}`);
+  loadIntelPage();
+}
+document.getElementById("btn-fim-verify").addEventListener("click", () => runFimAction(false));
+document.getElementById("btn-fim-baseline").addEventListener("click", () => runFimAction(true));
+
 document.getElementById("ti-search").addEventListener("input", loadIntelPage);
 document.getElementById("btn-ti-enrich").addEventListener("click", async () => {
   const q = document.getElementById("ti-enrich-input").value.trim();
@@ -980,12 +1116,13 @@ function bindLlmProviderDefaults(selectId, modelId, endpointId) {
 
 // --- 10. INTEGRATIONS ---
 async function loadIntegrationsPage() {
-  const [ints, sp, ms, agents, llm] = await Promise.all([
+  const [ints, sp, ms, agents, llm, tiCfg] = await Promise.all([
     api("/api/integrations/status"),
     api("/api/splunk/config"),
     api("/api/sentinel/config"),
     api("/api/collectors/agents"),
     api("/api/settings/llm"),
+    api("/api/intel/providers"),
   ]);
   document.getElementById("integrations-grid").innerHTML = ints
     .map(
@@ -1043,6 +1180,7 @@ async function loadIntegrationsPage() {
   document.getElementById("int-llm-active-label").textContent = llm.has_api_key
     ? `Key stored (${llm.api_key_preview})`
     : `Mode: ${llm.provider}`;
+  document.getElementById("int-ti-status-label").textContent = `VT: ${tiCfg.has_virustotal_key ? tiCfg.virustotal_key_preview : "unset"} · URLscan: ${tiCfg.has_urlscan_key ? tiCfg.urlscan_key_preview : "public"}`;
   applyRolePermissions();
 }
 
@@ -1097,6 +1235,33 @@ document.getElementById("btn-int-test-llm").addEventListener("click", async () =
   el.style.color = r.ok ? "var(--success)" : "var(--warning)";
   el.textContent = r.ok ? r.message : `${r.error} ${r.hint ? "— " + r.hint : ""}`;
 });
+
+document.getElementById("btn-int-save-ti").addEventListener("click", async () => {
+  await api("/api/intel/providers", {
+    method: "PUT",
+    body: JSON.stringify({
+      virustotal_api_key: document.getElementById("int-vt-key").value || null,
+      urlscan_api_key: document.getElementById("int-urlscan-key").value || null,
+      abuseipdb_api_key: document.getElementById("int-abuse-key").value || null,
+      otx_api_key: document.getElementById("int-otx-key").value || null,
+    }),
+  });
+  ["int-vt-key", "int-urlscan-key", "int-abuse-key", "int-otx-key"].forEach((id) => {
+    document.getElementById(id).value = "";
+  });
+  toast("Encrypted VirusTotal & URLscan Threat Intel keys saved.");
+  loadIntegrationsPage();
+});
+
+async function runTiProviderTest(provider) {
+  const el = document.getElementById("int-ti-test-status");
+  el.textContent = `Testing ${provider} connectivity...`;
+  const r = await api(`/api/intel/providers/${encodeURIComponent(provider)}/test`, { method: "POST" });
+  el.style.color = r.ok ? "var(--success)" : "var(--warning)";
+  el.textContent = r.ok ? r.message : r.error;
+}
+document.getElementById("btn-int-test-vt").addEventListener("click", () => runTiProviderTest("virustotal"));
+document.getElementById("btn-int-test-urlscan").addEventListener("click", () => runTiProviderTest("urlscan"));
 
 document.getElementById("btn-int-save-splunk").addEventListener("click", async () => {
   await api("/api/splunk/config", {

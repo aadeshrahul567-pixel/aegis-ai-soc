@@ -2,14 +2,36 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import time
+import uuid
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
 from app.db import json_loads, record_audit, utc_now
-from app.security import decrypt_secret, encrypt_secret, mask_secret, safe_error_message, validate_outbound_url
+from app.security import (
+    decrypt_secret,
+    encrypt_secret,
+    mask_secret,
+    redact_secrets_and_pii,
+    safe_error_message,
+    validate_outbound_url,
+)
+
+_ALT_REF_RE = re.compile(r"\bALT-[A-Za-z0-9-]+\b")
+_INC_REF_RE = re.compile(r"\bINC-[A-Za-z0-9-]+\b")
+_PB_REF_RE = re.compile(r"\bPB-[A-Z0-9-]+\b")
+_KNOWN_PLAYBOOK_IDS = {
+    "PB-IDENTITY-LOCKDOWN",
+    "PB-ENDPOINT-ISOLATE",
+    "PB-CLOUD-IAM-CONTAIN",
+    "PB-NET-C2-SINKHOLE",
+    "PB-APPSEC-SUPPLYCHAIN",
+    "PB-MOBILE-ENDPOINT-LOCK",
+}
 
 
 class LLMInvestigationOutput(BaseModel):
@@ -105,6 +127,7 @@ def _load_incident_context(conn: sqlite3.Connection, incident_id: str) -> dict[s
     return {
         "incident": {
             "id": inc["id"],
+            "tenant_id": inc["tenant_id"],
             "title": inc["title"],
             "category": inc["category"],
             "severity": inc["severity"],
@@ -130,7 +153,7 @@ def _load_incident_context(conn: sqlite3.Connection, incident_id: str) -> dict[s
     }
 
 
-def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
+def _deterministic_investigation(ctx: dict[str, Any], conn: Any = None) -> dict[str, Any]:
     inc = ctx["incident"]
     alerts = ctx["alerts"]
     ent = inc["entities"]
@@ -180,6 +203,8 @@ def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
         category=cat,
         query_text=inc.get("title", "") + " " + timeline_summary,
         top_k=3,
+        conn=conn,
+        tenant_id=inc.get("tenant_id", "all"),
     )
     observed_facts = [
         f"[{a['id']}] {a['source']} recorded '{a['title']}' (Risk {a['risk_score']}/100, Techniques: {', '.join(a['mitre_techniques']) or 'N/A'})"
@@ -236,11 +261,128 @@ def _deterministic_investigation(ctx: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) -> str:
+def verify_llm_grounding(
+    text: str,
+    valid_alert_ids: set[str],
+    valid_incident_ids: set[str],
+    valid_playbook_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate LLM outputs against DB context IDs and strip leaked secrets/system tags."""
+    cleaned, redactions = redact_secrets_and_pii(text or "")
+    cleaned = re.sub(r"</?(?:UNTRUSTED_LOG_EVIDENCE|ANALYST_QUESTION|SYSTEM_PROMPT)[^>]*>", "[TAG_REDACTED]", cleaned, flags=re.IGNORECASE)
+
+    pb_set = valid_playbook_ids or _KNOWN_PLAYBOOK_IDS
+    warnings: list[str] = []
+
+    for alt in set(_ALT_REF_RE.findall(cleaned)):
+        if valid_alert_ids and alt not in valid_alert_ids:
+            warnings.append(f"Removed unverified alert citation: {alt}")
+            cleaned = cleaned.replace(alt, "[UNVERIFIED_ALERT_ID]")
+
+    for inc_ref in set(_INC_REF_RE.findall(cleaned)):
+        if valid_incident_ids and inc_ref not in valid_incident_ids:
+            warnings.append(f"Removed unverified incident citation: {inc_ref}")
+            cleaned = cleaned.replace(inc_ref, "[UNVERIFIED_INCIDENT_ID]")
+
+    for pb_ref in set(_PB_REF_RE.findall(cleaned)):
+        if pb_ref not in pb_set:
+            warnings.append(f"Removed unknown playbook reference: {pb_ref}")
+            cleaned = cleaned.replace(pb_ref, "[UNVERIFIED_PLAYBOOK_ID]")
+
+    return {
+        "text": cleaned,
+        "grounding_ok": len(warnings) == 0,
+        "warnings": warnings,
+        "output_redactions": redactions,
+    }
+
+
+def _record_llm_usage(
+    conn: Any,
+    tenant_id: str,
+    actor: str,
+    provider: str,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    latency_ms: int,
+    grounding_ok: bool,
+    fallback_used: bool,
+) -> None:
+    try:
+        conn.execute(
+            """
+            INSERT INTO llm_usage_logs (
+                id, tenant_id, actor, provider, model, prompt_tokens, completion_tokens,
+                latency_ms, grounding_ok, fallback_used, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"LLM-{uuid.uuid4().hex[:8].upper()}",
+                tenant_id or "all",
+                actor,
+                provider,
+                model,
+                max(0, int(prompt_tokens)),
+                max(0, int(completion_tokens)),
+                max(0, int(latency_ms)),
+                1 if grounding_ok else 0,
+                1 if fallback_used else 0,
+                utc_now(),
+            ),
+        )
+    except Exception:
+        pass
+
+
+def get_llm_usage_summary(conn: Any, tenant_id: str = "") -> dict[str, Any]:
+    if tenant_id and tenant_id != "all":
+        rows = conn.execute(
+            "SELECT * FROM llm_usage_logs WHERE tenant_id IN (?, 'all') ORDER BY created_at DESC LIMIT 100",
+            (tenant_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM llm_usage_logs ORDER BY created_at DESC LIMIT 100").fetchall()
+    total_calls = len(rows)
+    prompt_toks = sum(int(r["prompt_tokens"]) for r in rows)
+    comp_toks = sum(int(r["completion_tokens"]) for r in rows)
+    avg_latency = round(sum(int(r["latency_ms"]) for r in rows) / total_calls) if total_calls else 0
+    grounding_failures = sum(1 for r in rows if not r["grounding_ok"])
+    fallback_count = sum(1 for r in rows if r["fallback_used"])
+    return {
+        "total_calls": total_calls,
+        "prompt_tokens": prompt_toks,
+        "completion_tokens": comp_toks,
+        "avg_latency_ms": avg_latency,
+        "grounding_failures": grounding_failures,
+        "fallback_count": fallback_count,
+    }
+
+
+def _call_remote_llm_with_meta(cfg: dict[str, Any], system_prompt: str, user_prompt: str) -> dict[str, Any]:
     provider = cfg["provider"]
     model = cfg["model"]
     endpoint = (cfg.get("endpoint_url") or "").strip().rstrip("/")
     api_key = cfg.get("api_key", "")
+    t0 = time.perf_counter()
+
+    def _do_post(client: httpx.Client, url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+                    time.sleep(0.25)
+                    continue
+                resp.raise_for_status()
+                return resp.json()
+            except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
+                last_exc = exc
+                if attempt == 0 and (isinstance(exc, httpx.TimeoutException) or exc.response.status_code >= 500):
+                    time.sleep(0.25)
+                    continue
+                raise
+        raise last_exc or RuntimeError("Remote LLM call failed")
 
     with httpx.Client(timeout=20.0) as client:
         if provider == "gemini":
@@ -250,18 +392,23 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
             if "/models/" in base:
                 base = base.split("/models/", 1)[0].rstrip("/")
             url = validate_outbound_url(f"{base}/models/{model}:generateContent", allow_private=False)
-            resp = client.post(
+            data = _do_post(
+                client,
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json={
+                payload={
                     "system_instruction": {"parts": [{"text": system_prompt}]},
                     "contents": [{"role": "user", "parts": [{"text": user_prompt[:6000]}]}],
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900},
                 },
             )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            usage = data.get("usageMetadata", {})
+            return {
+                "text": data["candidates"][0]["content"]["parts"][0]["text"],
+                "prompt_tokens": int(usage.get("promptTokenCount", 0) or 0),
+                "completion_tokens": int(usage.get("candidatesTokenCount", 0) or 0),
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+            }
 
         if provider == "openai":
             if not api_key:
@@ -270,10 +417,11 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
             if not url.endswith("/chat/completions"):
                 url = f"{url}/chat/completions"
             url = validate_outbound_url(url, allow_private=False)
-            resp = client.post(
+            data = _do_post(
+                client,
                 url,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
+                payload={
                     "model": model,
                     "temperature": 0.2,
                     "max_tokens": 900,
@@ -283,18 +431,24 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
                     ],
                 },
             )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"]
+            usage = data.get("usage", {})
+            return {
+                "text": data["choices"][0]["message"]["content"],
+                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+            }
 
         if provider == "ollama":
             url = endpoint or "http://localhost:11434/api/chat"
             if not url.endswith("/api/chat") and not url.endswith("/api/generate"):
                 url = f"{url}/api/chat"
             url = validate_outbound_url(url, require_https_in_prod=False)
-            resp = client.post(
+            data = _do_post(
+                client,
                 url,
-                json={
+                headers={"Content-Type": "application/json"},
+                payload={
                     "model": model,
                     "stream": False,
                     "options": {"num_predict": 900, "temperature": 0.2},
@@ -304,11 +458,18 @@ def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) 
                     ],
                 },
             )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["message"]["content"]
+            return {
+                "text": data["message"]["content"],
+                "prompt_tokens": int(data.get("prompt_eval_count", 0) or 0),
+                "completion_tokens": int(data.get("eval_count", 0) or 0),
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+            }
 
     raise RuntimeError(f"Unsupported remote provider: {provider}")
+
+
+def _call_remote_llm(cfg: dict[str, Any], system_prompt: str, user_prompt: str) -> str:
+    return _call_remote_llm_with_meta(cfg, system_prompt, user_prompt)["text"]
 
 
 def test_llm_connection(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -348,9 +509,12 @@ def test_llm_connection(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def investigate_incident(conn: sqlite3.Connection, incident_id: str, action: str = "investigate", actor: str = "AIAnalyst") -> dict[str, Any]:
     ctx = _load_incident_context(conn, incident_id)
-    brief = _deterministic_investigation(ctx)
+    brief = _deterministic_investigation(ctx, conn=conn)
     brief["last_action"] = action
     cfg = get_llm_config(conn, include_secret=True)
+    tenant_id = ctx["incident"].get("tenant_id", "all")
+    valid_alerts = {a["id"] for a in ctx["alerts"]}
+    valid_incs = {ctx["incident"]["id"]}
 
     if cfg["provider"] != "local_fallback":
         from app.engine.rag_kb import sanitize_untrusted_log
@@ -367,28 +531,62 @@ def investigate_incident(conn: sqlite3.Connection, incident_id: str, action: str
             f"Retrieved Security Knowledge Base:\n{json.dumps(brief.get('rag_citations', []), indent=2)}\n\n"
             f"{safe_ctx['sanitized_untrusted_payload']}"
         )
+        t0 = time.perf_counter()
         try:
             raw_reply = _call_remote_llm(cfg, sys_prompt, user_prompt)
+            latency_ms = round((time.perf_counter() - t0) * 1000)
             cleaned = raw_reply.strip()
             if "```" in cleaned:
                 cleaned = cleaned.split("```")[1]
                 if cleaned.startswith("json"):
                     cleaned = cleaned[4:]
             validated = LLMInvestigationOutput.model_validate_json(cleaned.strip())
-            brief["executive_summary"] = validated.executive_summary
-            brief["root_cause_hypothesis"] = validated.root_cause_hypothesis
-            if validated.recommended_actions:
-                brief["recommended_actions"] = [a[:300] for a in validated.recommended_actions]
+            g_sum = verify_llm_grounding(validated.executive_summary, valid_alerts, valid_incs)
+            g_root = verify_llm_grounding(validated.root_cause_hypothesis, valid_alerts, valid_incs)
+            g_acts = [verify_llm_grounding(a[:300], valid_alerts, valid_incs) for a in validated.recommended_actions]
+
+            brief["executive_summary"] = g_sum["text"]
+            brief["root_cause_hypothesis"] = g_root["text"]
+            if g_acts:
+                brief["recommended_actions"] = [g["text"] for g in g_acts]
+            all_warnings = g_sum["warnings"] + g_root["warnings"] + [w for g in g_acts for w in g["warnings"]]
+            brief["grounding_verified"] = len(all_warnings) == 0
+            brief["grounding_warnings"] = all_warnings
             brief["generated_by"] = f"{cfg['provider'].upper()} ({cfg['model']})"
             brief["pii_redactions"] = safe_ctx.get("redacted_secrets_count", 0)
+            _record_llm_usage(
+                conn,
+                tenant_id,
+                actor,
+                cfg["provider"],
+                cfg["model"],
+                len(user_prompt) // 4,
+                len(raw_reply) // 4,
+                latency_ms,
+                grounding_ok=brief["grounding_verified"],
+                fallback_used=False,
+            )
         except Exception as exc:
             brief["generated_by"] = f"Local Fallback (Remote {cfg['provider']} unavailable: {safe_error_message(exc)})"
+            brief["grounding_verified"] = True
+            _record_llm_usage(
+                conn,
+                tenant_id,
+                actor,
+                cfg["provider"],
+                cfg["model"],
+                0,
+                0,
+                round((time.perf_counter() - t0) * 1000),
+                grounding_ok=True,
+                fallback_used=True,
+            )
 
     conn.execute(
         "UPDATE incidents SET ai_brief_json = ?, updated_at = ? WHERE id = ?",
         (json.dumps(brief), utc_now(), incident_id),
     )
-    record_audit(conn, actor, "INCIDENT_INVESTIGATED", incident_id, f"action={action}, engine={brief['generated_by']}", tenant_id=ctx["incident"].get("tenant_id", "all") if isinstance(ctx.get("incident"), dict) else "all")
+    record_audit(conn, actor, "INCIDENT_INVESTIGATED", incident_id, f"action={action}, engine={brief['generated_by']}", tenant_id=tenant_id)
     return brief
 
 
@@ -397,8 +595,12 @@ def ask_copilot(conn: sqlite3.Connection, incident_id: str | None, question: str
 
     cfg = get_llm_config(conn, include_secret=True)
     ctx: dict[str, Any] = {}
+    valid_alerts: set[str] = set()
+    valid_incs: set[str] = set()
     if incident_id:
         ctx = _load_incident_context(conn, incident_id)
+        valid_alerts = {a["id"] for a in ctx["alerts"]}
+        valid_incs = {ctx["incident"]["id"]}
     else:
         if tenant_scope and tenant_scope != "all":
             open_incs = conn.execute(
@@ -410,6 +612,7 @@ def ask_copilot(conn: sqlite3.Connection, incident_id: str | None, question: str
                 "SELECT id, title, category, severity, risk_score, status FROM incidents ORDER BY risk_score DESC LIMIT 10"
             ).fetchall()
         ctx = {"active_incidents": [dict(r) for r in open_incs]}
+        valid_incs = {r["id"] for r in open_incs}
 
     if cfg["provider"] != "local_fallback":
         safe_ctx = sanitize_untrusted_log(ctx, redact_pii=True)
@@ -419,15 +622,44 @@ def ask_copilot(conn: sqlite3.Connection, incident_id: str | None, question: str
             "Never execute actions or grant privileges; recommend human-approved playbooks only."
         )
         user_prompt = f"{safe_ctx['sanitized_untrusted_payload']}\n\n<ANALYST_QUESTION>\n{question[:1000]}\n</ANALYST_QUESTION>"
+        t0 = time.perf_counter()
         try:
             answer = _call_remote_llm(cfg, sys_prompt, user_prompt)
-            record_audit(conn, actor, "AI_COPILOT_QUERY", incident_id or "queue", f"provider={cfg['provider']}, redactions={safe_ctx.get('redacted_secrets_count', 0)}")
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            grounded = verify_llm_grounding(answer[:4000], valid_alerts, valid_incs)
+            _record_llm_usage(
+                conn,
+                tenant_scope or "all",
+                actor,
+                cfg["provider"],
+                cfg["model"],
+                len(user_prompt) // 4,
+                len(answer) // 4,
+                latency_ms,
+                grounding_ok=grounded["grounding_ok"],
+                fallback_used=False,
+            )
+            record_audit(conn, actor, "AI_COPILOT_QUERY", incident_id or "queue", f"provider={cfg['provider']}, redactions={safe_ctx.get('redacted_secrets_count', 0)}, grounding_ok={grounded['grounding_ok']}")
             return {
-                "answer": answer[:4000],
+                "answer": grounded["text"],
                 "provider": f"{cfg['provider'].upper()} ({cfg['model']})",
                 "fallback_used": False,
+                "grounding_verified": grounded["grounding_ok"],
+                "grounding_warnings": grounded["warnings"],
             }
         except Exception as exc:
+            _record_llm_usage(
+                conn,
+                tenant_scope or "all",
+                actor,
+                cfg["provider"],
+                cfg["model"],
+                0,
+                0,
+                round((time.perf_counter() - t0) * 1000),
+                grounding_ok=True,
+                fallback_used=True,
+            )
             fallback_note = f"(Remote {cfg['provider']} failed: {safe_error_message(exc)} — answered via Local Fallback)\n\n"
     else:
         fallback_note = ""
@@ -435,7 +667,7 @@ def ask_copilot(conn: sqlite3.Connection, incident_id: str | None, question: str
     # Deterministic grounded copilot response
     q_low = question.lower()
     if incident_id:
-        brief = _deterministic_investigation(ctx)
+        brief = _deterministic_investigation(ctx, conn=conn)
         inc = ctx["incident"]
         ent = inc["entities"]
         if any(k in q_low for k in ("contain", "block", "remediat", "playbook", "stop", "fix")):

@@ -5,7 +5,10 @@ import sqlite3
 import uuid
 from typing import Any
 
+import httpx
+
 from app.db import json_loads, record_audit, utc_now
+from app.security import decrypt_secret, encrypt_secret, mask_secret, safe_error_message, validate_outbound_url
 
 SEED_PLAYBOOKS: list[dict[str, Any]] = [
     {
@@ -164,6 +167,125 @@ def _resolve_targets(conn: sqlite3.Connection, incident_id: str | None, alert_id
     return entities
 
 
+def list_soar_integrations(conn: Any, tenant_id: str = "") -> list[dict[str, Any]]:
+    if tenant_id and tenant_id != "all":
+        rows = conn.execute(
+            "SELECT * FROM soar_integrations WHERE tenant_id IN (?, 'all') ORDER BY updated_at DESC",
+            (tenant_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM soar_integrations ORDER BY updated_at DESC").fetchall()
+    return [
+        {
+            "id": r["id"],
+            "tenant_id": r["tenant_id"],
+            "kind": r["kind"],
+            "name": r["name"],
+            "webhook_url": r["webhook_url"],
+            "has_auth_token": bool(r["auth_token_enc"]),
+            "auth_token_preview": mask_secret(decrypt_secret(r["auth_token_enc"] or "")),
+            "enabled": bool(r["enabled"]),
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def upsert_soar_integration(
+    conn: Any,
+    kind: str,
+    name: str,
+    webhook_url: str,
+    tenant_id: str = "acme-corp",
+    auth_token: str = "",
+    enabled: bool = True,
+    actor: str = "Security Engineer",
+) -> dict[str, Any]:
+    validated_url = validate_outbound_url(webhook_url)
+    integ_id = f"SOAR-{kind.upper()}-{tenant_id.upper()[:10]}"
+    now = utc_now()
+    enc_tok = encrypt_secret(auth_token) if auth_token else ""
+    conn.execute(
+        """
+        INSERT INTO soar_integrations (id, tenant_id, kind, name, webhook_url, auth_token_enc, enabled, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            webhook_url = excluded.webhook_url,
+            auth_token_enc = CASE WHEN excluded.auth_token_enc != '' THEN excluded.auth_token_enc ELSE soar_integrations.auth_token_enc END,
+            enabled = excluded.enabled,
+            updated_at = excluded.updated_at
+        """,
+        (integ_id, tenant_id, kind, name.strip()[:80], validated_url, enc_tok, 1 if enabled else 0, now),
+    )
+    record_audit(conn, actor, "SOAR_INTEGRATION_SAVED", integ_id, f"kind={kind}, enabled={enabled}", tenant_id=tenant_id)
+    rows = [r for r in list_soar_integrations(conn, tenant_id) if r["id"] == integ_id]
+    return rows[0]
+
+
+def _pick_adapter_kind(target_type: str) -> list[str]:
+    if target_type == "notification":
+        return ["slack_webhook", "generic_webhook"]
+    if target_type in ("host", "package"):
+        return ["edr_webhook", "generic_webhook"]
+    if target_type in ("user", "iam_principal"):
+        return ["iam_webhook", "generic_webhook"]
+    return ["generic_webhook"]
+
+
+def _dispatch_live_soar_step(
+    conn: Any,
+    tenant_id: str,
+    playbook_id: str,
+    incident_id: str | None,
+    step: dict[str, Any],
+    targets: list[str],
+) -> tuple[bool, str]:
+    kinds = _pick_adapter_kind(step["target_type"])
+    placeholders = ",".join("?" for _ in kinds)
+    row = conn.execute(
+        f"""
+        SELECT * FROM soar_integrations
+        WHERE enabled = 1 AND tenant_id IN (?, 'all') AND kind IN ({placeholders})
+        ORDER BY CASE WHEN kind = 'generic_webhook' THEN 1 ELSE 0 END ASC
+        LIMIT 1
+        """,
+        (tenant_id, *kinds),
+    ).fetchone()
+    if not row or not row["webhook_url"]:
+        return False, f"NO LIVE ADAPTER CONFIGURED -> SIMULATED ({step['new_status'].upper()})"
+
+    url = validate_outbound_url(row["webhook_url"])
+    tok = decrypt_secret(row["auth_token_enc"] or "")
+    headers = {"Content-Type": "application/json"}
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+
+    payload: dict[str, Any]
+    if row["kind"] == "slack_webhook":
+        payload = {
+            "text": f"[SentinelAI SOAR] Playbook `{playbook_id}` | Incident `{incident_id or 'N/A'}` | {step['action']} -> {', '.join(targets) or 'policy'}"
+        }
+    else:
+        payload = {
+            "playbook_id": playbook_id,
+            "incident_id": incident_id,
+            "tenant_id": tenant_id,
+            "action": step["action"],
+            "target_type": step["target_type"],
+            "targets": targets,
+            "desired_state": step["new_status"],
+            "timestamp": utc_now(),
+        }
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            return True, f"LIVE DISPATCHED via {row['kind']} (HTTP {resp.status_code})"
+    except Exception as exc:
+        return False, f"LIVE ADAPTER ERROR ({safe_error_message(exc)})"
+
+
 def execute_playbook(
     conn: sqlite3.Connection,
     playbook_id: str,
@@ -177,6 +299,12 @@ def execute_playbook(
     if not pb_row:
         raise ValueError(f"Playbook {playbook_id} not found")
 
+    tenant_id = "acme-corp"
+    if incident_id:
+        inc_t = conn.execute("SELECT tenant_id FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        if inc_t:
+            tenant_id = inc_t["tenant_id"]
+
     steps = json_loads(pb_row["steps_json"], [])
     targets = _resolve_targets(conn, incident_id, alert_id)
     if target_override:
@@ -188,6 +316,8 @@ def execute_playbook(
 
     now = utc_now()
     steps_log: list[dict[str, Any]] = []
+    mutating_mode = mode in ("simulate_live", "live")
+    live_dispatched = 0
     for idx, step in enumerate(steps, start=1):
         ttype = step["target_type"]
         tlist = targets.get(ttype, [])
@@ -198,7 +328,7 @@ def execute_playbook(
         else:
             target_label = f"(no {ttype} entity extracted; policy standby)"
 
-        if mode == "simulate_live" and tlist and ttype in ("user", "host", "iam_principal", "domain", "package"):
+        if mutating_mode and tlist and ttype in ("user", "host", "iam_principal", "domain", "package"):
             prefix = "iam" if ttype == "iam_principal" else ttype
             for val in tlist:
                 ekey = f"{prefix}:{val}"
@@ -208,21 +338,35 @@ def execute_playbook(
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(entity_key) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
                     """,
-                    (ekey, ttype, val, step["new_status"], json.dumps({"playbook_id": playbook_id}), now),
+                    (ekey, ttype, val, step["new_status"], json.dumps({"playbook_id": playbook_id, "mode": mode}), now),
                 )
+
+        if mode == "live":
+            ok, res_msg = _dispatch_live_soar_step(conn, tenant_id, playbook_id, incident_id, step, tlist)
+            if ok:
+                live_dispatched += 1
+        elif mode == "simulate_live":
+            res_msg = f"SIMULATED ({step['new_status'].upper()})"
+        else:
+            res_msg = "DRY-RUN VALIDATED"
 
         steps_log.append(
             {
                 "step": idx,
                 "action": step["action"],
                 "target": target_label,
-                "result": f"SIMULATED ({step['new_status'].upper()})" if mode == "simulate_live" else "DRY-RUN VALIDATED",
+                "result": res_msg,
                 "timestamp": now,
             }
         )
 
     run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
-    status = "completed_live_sim" if mode == "simulate_live" else "completed_dry_run"
+    if mode == "live":
+        status = "completed_live" if live_dispatched > 0 else "completed_live_fallback"
+    elif mode == "simulate_live":
+        status = "completed_live_sim"
+    else:
+        status = "completed_dry_run"
     approval_status = "approved"
 
     conn.execute(
@@ -247,7 +391,7 @@ def execute_playbook(
         ),
     )
 
-    if mode == "simulate_live":
+    if mutating_mode:
         if incident_id:
             conn.execute(
                 "UPDATE incidents SET status = 'contained', updated_at = ? WHERE id = ?",

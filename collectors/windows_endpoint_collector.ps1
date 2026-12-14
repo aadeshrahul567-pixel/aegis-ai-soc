@@ -151,6 +151,9 @@ function Collect-And-Send {
 
     $resp = Invoke-RestMethod -Uri "$($EndpointUrl.TrimEnd('/'))/api/collectors/endpoint" -Method Post -Headers $headers -Body $payload
     Write-Output ("[" + (Get-Date -Format "HH:mm:ss") + "] Shipped " + $events.Count + " event(s) from " + $hostname + " (" + $ip + ") | status=" + $resp.device_status + " | alerts_created=" + $resp.alerts_created)
+    if ($resp.device_status -eq "isolated") {
+        Write-Warning ("ISOLATION_DIRECTIVE_RECEIVED for host " + $hostname + ". Control plane marked host isolated; enable local quarantine only via explicit operator host policy.")
+    }
 }
 
 do {

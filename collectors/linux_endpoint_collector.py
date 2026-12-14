@@ -77,8 +77,15 @@ def push_once(url: str, tenant: str, token: str, seen: set[str]) -> None:
         headers["X-Collector-Token"] = token
 
     req = urllib.request.Request(f"{url.rstrip('/')}/api/collectors/endpoint", data=payload, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        print(resp.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=20) as resp:  # nosec B310
+        body = resp.read().decode("utf-8")
+        print(body)
+        try:
+            parsed = json.loads(body)
+            if parsed.get("device_status") == "isolated":
+                print(f"[ISOLATION_DIRECTIVE_RECEIVED] Control plane marked {hostname} as ISOLATED.")
+        except Exception:
+            pass
 
 
 def main() -> None:
